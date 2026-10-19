@@ -134,4 +134,5 @@ The website and the field app share one visual system.
 
 - Line endings are normalised to LF (`.gitattributes`); the Vercel build runs on Linux.
 - Do not commit `.env`; it holds the database password and keys. `data/` holds local caches and is ignored.
-- The web build of the field app (`apps/web/public/field`) and the APK (`apps/web/public/skyscore-field.apk`) are committed, because the Vercel build has no Flutter toolchain. Rebuild and commit them when the app changes.
+- The web build of the field app (`apps/web/public/field`) is committed, because the Vercel build has no Flutter toolchain. Rebuild and commit it when the app changes.
+- The APK (`apps/web/public/skyscore-field.apk`, about 50 MB) is not committed. It is built for one server address with `npm run build:apk -- <URL>` before deploying with the Vercel CLI (`npm run build:vercel`, then `vercel deploy --prebuilt --prod`).

@@ -160,6 +160,28 @@ The free Hobby plan runs cron jobs once a day, which is what SkyScore needs.
 
 By default, Vercel puts Vercel Authentication in front of preview deployments and generated deployment URLs. Share the production domain listed on the project overview, or change **Settings**, **Deployment Protection** if other URLs must be public.
 
+### Deploying from the command line
+
+Without a Git connection, deploy a local build with the [Vercel CLI](https://vercel.com/docs/cli). This also ships the APK, which is not kept in Git:
+
+```bash
+vercel link --project <project-name>
+```
+
+```bash
+npm run build:apk -- https://<your-domain>
+```
+
+```bash
+npm run build:vercel
+```
+
+```bash
+vercel deploy --prebuilt --prod
+```
+
+Environment variables changed in the dashboard apply to the next deployment, so deploy again after changing them.
+
 ### Building locally
 
 ```bash
