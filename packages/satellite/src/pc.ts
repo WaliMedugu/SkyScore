@@ -67,6 +67,12 @@ export async function stacSearch(
     limit: 250,
     ...(query ? { query } : {}),
     sortby: [{ field: "datetime", direction: "desc" }],
+    // Only what a SceneRef needs. Full records carry every asset link and weigh about 50 times more
+    // (3.7 MB against 71 KB for 250 photos), which is most of the wait on a slow connection.
+    fields: {
+      include: ["id", "bbox", "properties.datetime", "properties.start_datetime", "properties.eo:cloud_cover", "properties.s2:processing_baseline", "properties.sat:orbit_state", "properties.sat:relative_orbit"],
+      exclude: ["assets", "links", "geometry"],
+    },
   };
   for (let page = 0; body && page < 12; page++) {
     const res: StacPage = await http.json<StacPage>("POST", `${PC}/stac/v1/search`, body);

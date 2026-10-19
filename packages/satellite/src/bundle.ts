@@ -52,9 +52,11 @@ export async function buildBundle(http: Http, polygon: Polygon, o: BundleOptions
 
   const dense = Math.max(fromYear, o.denseFromYear ?? Number(o.asOf.slice(0, 4)) - 1);
   emit({ stage: "search", done: 0, total: 1, message: "Searching the satellite archive…" });
-  const sampled = await stacSearch(http, "sentinel-2-l2a", field, `${fromYear}-01-01`, o.asOf, { "eo:cloud_cover": { lt: 80 } });
-  // In monitoring seasons keep even very cloudy photos: a green reading through cloud still proves a crop.
-  const cloudy = await stacSearch(http, "sentinel-2-l2a", field, `${dense}-04-01`, o.asOf, { "eo:cloud_cover": { lt: 99 } });
+  const [sampled, cloudy] = await Promise.all([
+    stacSearch(http, "sentinel-2-l2a", field, `${fromYear}-01-01`, o.asOf, { "eo:cloud_cover": { lt: 80 } }),
+    // In monitoring seasons keep even very cloudy photos: a green reading through cloud still proves a crop.
+    stacSearch(http, "sentinel-2-l2a", field, `${dense}-04-01`, o.asOf, { "eo:cloud_cover": { lt: 99 } }),
+  ]);
   const s2All = [...new Map([...sampled, ...cloudy].map((x) => [x.id, x])).values()];
   const s2 = selectScenes(s2All, bb, 1, 2, dense);
   emit({ stage: "search", done: 1, total: 1, message: `${s2All.length} photos of this field since ${fromYear}; reading the ${s2.length} clearest.` });
