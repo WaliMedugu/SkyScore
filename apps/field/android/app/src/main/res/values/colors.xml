@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- App background, shown behind the first frame while Flutter starts. -->
+    <color name="sk_bg">#F2F4F5</color>
+</resources>
