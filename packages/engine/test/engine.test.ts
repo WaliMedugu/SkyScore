@@ -16,6 +16,7 @@ import {
   isBalanced,
   monitorField,
   nextState,
+  bboxFill,
   overlapHa,
   polygonFrom,
   repayment,
@@ -56,6 +57,12 @@ describe("geo", () => {
     ]);
     expect(validateFarmPolygon(london).problems.join()).toMatch(/outside Nigeria/);
     expect(validateFarmPolygon(FIELD).ok).toBe(true);
+  });
+  it("measures how much of its bounding box a field fills", () => {
+    // Imagery services count the box's corners as missing data, so photos are judged on the field itself.
+    expect(bboxFill(polygonFrom([[7.62, 11.05], [7.621, 11.05], [7.621, 11.051], [7.62, 11.051]]))).toBeCloseTo(1, 3);
+    expect(bboxFill(polygonFrom([[7.6205, 11.05], [7.621, 11.0505], [7.6205, 11.051], [7.62, 11.0505]]))).toBeCloseTo(0.5, 3);
+    expect(bboxFill(polygonFrom([[7.62, 11.05], [7.621, 11.05], [7.62, 11.051]]))).toBeCloseTo(0.5, 3);
   });
   it("measures the land two boundaries share", () => {
     // Two 0.001° squares (~109 m × ~108 m near Zaria).

@@ -84,6 +84,8 @@ export interface SatelliteBundle {
   scenesFound: number;
   fetchedAt: string;
   sources: string[];
+  /** "field": each photo's validPct is the share of the field itself with data. Older bundles measured the field's bounding box. */
+  validBasis?: "field";
 }
 
 export type SeasonLabel = "CULTIVATED" | "UNCERTAIN" | "NOT_CULTIVATED" | "NO_DATA";

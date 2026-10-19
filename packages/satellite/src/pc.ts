@@ -1,6 +1,6 @@
 // Microsoft Planetary Computer: STAC search + titiler statistics/images for Sentinel-2, Sentinel-1 and land cover.
 import type { BBox, NeighbourPeak, OpticalObs, Polygon, RadarObs } from "@skyscore/engine";
-import { round } from "@skyscore/engine";
+import { bboxFill, round } from "@skyscore/engine";
 import type { Http } from "./http.ts";
 
 export const PC = "https://planetarycomputer.microsoft.com/api";
@@ -170,7 +170,8 @@ export async function s2Reading(http: Http, scene: SceneRef, field: Polygon): Pr
     ndviStd: round(ndvi.std, 4),
     cloud: round(cloud.mean, 4),
     water: round(water.mean, 4),
-    validPct: round(ndvi.valid_percent, 1),
+    // titiler reads the field's bounding box and counts the corners outside the field as missing: measure the field itself.
+    validPct: round(Math.min(100, ndvi.valid_percent / bboxFill(field)), 1),
     sceneCloud: round(scene.cloud, 1),
   };
 }

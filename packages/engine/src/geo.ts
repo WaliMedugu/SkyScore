@@ -166,6 +166,16 @@ export function polygonKey(p: Polygon): string {
 }
 
 /**
+ * Share of its bounding box that a field covers: 1 for a field aligned with the map's grid, about 0.5 for a
+ * diamond or a triangle. Imagery services read the whole box and count the corners outside the field as
+ * missing data, so their "valid share" must be divided by this to describe the field itself.
+ */
+export function bboxFill(p: Polygon): number {
+  const box = areaM2(bboxPolygon(bbox(p)));
+  return box > 0 ? Math.min(1, areaM2(p) / box) : 1;
+}
+
+/**
  * Land two field boundaries share, in hectares. The box both fields cover is laid out as a fine grid and each
  * cell whose centre falls inside both boundaries is counted. That copes with any field shape, including
  * concave ones and fields that only touch along an edge, and is accurate to well under 1% of a field.

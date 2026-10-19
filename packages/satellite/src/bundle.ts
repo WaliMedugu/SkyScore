@@ -168,6 +168,7 @@ export async function buildBundle(http: Http, polygon: Polygon, o: BundleOptions
     scenesFound: s2All.length,
     fetchedAt: new Date().toISOString(),
     sources: SOURCES,
+    validBasis: "field",
   };
   emit({ stage: "done", done: 1, total: 1, message: `Read ${optical.length} photos and ${radar.length} radar passes.` });
   return bundle;
