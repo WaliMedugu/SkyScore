@@ -42,6 +42,10 @@ export function validatePolicy(p: Policy): string[] {
   if (!(p.score.historyGate.minCultivated >= 0 && p.score.historyGate.minShare >= 0 && p.score.historyGate.minShare <= 1)) problems.push("History gate needs a season count ≥ 0 and a share between 0 and 1.");
   if (!(p.monitor.greenupFromWeek < p.monitor.greenupByWeek)) problems.push("The green-up check must open before it closes.");
   if (!(p.lending.maxRepaymentShare >= 0.05 && p.lending.maxRepaymentShare <= 1)) problems.push("Repayment may take between 5% and 100% of the harvest's value.");
+  const col = p.lending.collective;
+  if (!(col && Number.isInteger(col.minMembers) && col.minMembers >= 2 && col.minMembers <= 500)) problems.push("A collective's minimum membership must be a whole number from 2 to 500.");
+  if (!(col && col.maxExposure >= Math.max(...p.lending.caps))) problems.push("A collective's limit must at least cover one member's largest loan.");
+  if (!(p.lending.maxFieldOverlap >= 0 && p.lending.maxFieldOverlap <= 0.5)) problems.push("The allowed overlap between fields must be between 0% and 50%.");
   const ic = p.lending.intercrop;
   if (!(ic && ic.companionShare > 0 && ic.companionShare <= 1 && ic.mainYieldFactor > 0 && ic.mainYieldFactor <= 1)) problems.push("Intercropping shares must be above 0 and at most 1.");
   for (const c of Object.values(p.crops)) {

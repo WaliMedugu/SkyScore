@@ -165,6 +165,33 @@ export function polygonKey(p: Polygon): string {
   return hash(JSON.stringify(ring(p).map(([x, y]) => [round(x, 7), round(y, 7)])));
 }
 
+/**
+ * Land two field boundaries share, in hectares. The box both fields cover is laid out as a fine grid and each
+ * cell whose centre falls inside both boundaries is counted. That copes with any field shape, including
+ * concave ones and fields that only touch along an edge, and is accurate to well under 1% of a field.
+ */
+export function overlapHa(a: Polygon, b: Polygon, cells = 160): number {
+  const [ax0, ay0, ax1, ay1] = bbox(a);
+  const [bx0, by0, bx1, by1] = bbox(b);
+  const x0 = Math.max(ax0, bx0);
+  const y0 = Math.max(ay0, by0);
+  const x1 = Math.min(ax1, bx1);
+  const y1 = Math.min(ay1, by1);
+  if (!(x1 > x0 && y1 > y0)) return 0;
+  const dx = (x1 - x0) / cells;
+  const dy = (y1 - y0) / cells;
+  let inBoth = 0;
+  for (let i = 0; i < cells; i++) {
+    const x = x0 + (i + 0.5) * dx;
+    for (let j = 0; j < cells; j++) {
+      const pt: LngLat = [x, y0 + (j + 0.5) * dy];
+      if (pointInPolygon(pt, a) && pointInPolygon(pt, b)) inBoth++;
+    }
+  }
+  const box = areaM2({ type: "Polygon", coordinates: [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]] });
+  return ((inBoth / (cells * cells)) * box) / 10_000;
+}
+
 export function pointInPolygon([x, y]: LngLat, p: Polygon): boolean {
   const r = ring(p);
   let inside = false;

@@ -6,7 +6,7 @@ The credit model turns a field's season record into a score, a recommendation an
 
 - The season results for the field (see [satellite-analysis.md](satellite-analysis.md)).
 - The land-cover shares from ESA WorldCover and Impact Observatory.
-- The farmer profile: BVN verification, agribusiness training, cooperative membership and the number of loans repaid on time.
+- The farmer profile: BVN verification, agribusiness training, membership of a verified collective and the number of loans repaid on time.
 - The credit policy.
 
 ## Score
@@ -20,7 +20,7 @@ The SkyScore runs from 0 to 100 and is the sum of six factors. It considers the 
 | Consistency | 10 | Coefficient of variation of peak NDVI across cultivated seasons |
 | Climate resilience | 15 | Minus 5 for each flood season. Minus 3 for each drought season (rainfall 25% or more below the mean), unless the field was cultivated that season and beat at least half of its neighbourhood. |
 | Land-cover agreement | 10 | WorldCover cropland share, plus up to 2 points from the Impact Observatory crop share |
-| Farmer profile | 15 | 5 for a verified BVN, 5 for completed agribusiness training, 5 for cooperative membership or a loan repaid on time |
+| Farmer profile | 15 | 5 for a verified BVN, 5 for completed agribusiness training, 5 for membership of a verified collective or a loan repaid on time |
 
 Each factor carries a written explanation. The result also lists strengths and concerns in plain language for the loan officer and the farmer, and a confidence level that is low when few clear seasons are available.
 

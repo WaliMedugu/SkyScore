@@ -26,7 +26,7 @@ export function Farmers() {
             setParams(q ? { q } : {});
           }}
         >
-          <input className="input" style={{ width: 260 }} placeholder="Name, phone or hub" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search farmers" />
+          <input className="input" style={{ width: 260 }} placeholder="Name, phone, hub or collective" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search farmers" />
           <button className="btn ghost">Search</button>
         </form>
         <button className="btn lime" onClick={() => nav("/console/farmers/new")}>
@@ -44,7 +44,7 @@ export function Farmers() {
               <tr>
                 <th>Farmer</th>
                 <th>Phone</th>
-                <th>Hub</th>
+                <th>Collective</th>
                 <th>KYC</th>
                 <th className="r">Fields</th>
                 <th>Latest loan</th>
@@ -63,7 +63,16 @@ export function Farmers() {
                   <td className="mono" style={{ fontSize: 13 }}>
                     {f.phone}
                   </td>
-                  <td style={{ fontSize: 13 }}>{f.hub ?? <span className="faint">—</span>}</td>
+                  <td style={{ fontSize: 13 }}>
+                    {f.collective ? (
+                      <>
+                        {f.collective.name}
+                        {f.collective.status !== "VERIFIED" && <div className="label faint">{f.collective.status === "PENDING" ? "awaiting verification" : "suspended"}</div>}
+                      </>
+                    ) : (
+                      <span className="err">none</span>
+                    )}
+                  </td>
                   <td>
                     <Pill status={f.bvnVerified ? "VERIFIED" : "PENDING"} label={f.bvnVerified ? "BVN ok" : "BVN missing"} />
                   </td>

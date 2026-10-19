@@ -141,6 +141,8 @@ const lagos = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lagos", year:
 /** Today in Nigeria (WAT): the business date for due dates, voucher expiry and monitoring. */
 export const businessDate = () => lagos.format(clock());
 export const now = () => clock().toISOString();
+/** The calendar day in Nigeria of a timestamp. */
+export const lagosDate = (iso: string) => lagos.format(new Date(iso));
 
 /** JSON columns arrive parsed; plain strings (older rows, text columns) are parsed here. */
 export const json = <T>(v: unknown): T | null => (v === null || v === undefined ? null : typeof v === "string" ? (JSON.parse(v) as T) : (v as T));

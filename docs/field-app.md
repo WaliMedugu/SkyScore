@@ -21,6 +21,8 @@ Agro-dealers can:
 
 Everyone signs in with the staff account an administrator created (see [operations.md](operations.md#staff-accounts)). At first sign-in the app asks for a new password; **Profile** changes it later and signs out.
 
+Collectives and land evidence are managed in the website's console for now: register the farmer's collective there (or add the farmer from the collective's page), and record each field's land evidence on the farmer's page. When an application or a loan can't go ahead (the farmer isn't in a collective, a member is in arrears, the land evidence isn't checked yet), the app shows the reason the API gives.
+
 ## Requirements
 
 - Flutter 3.47 (Dart 3.13)

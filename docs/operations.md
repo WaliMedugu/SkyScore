@@ -38,9 +38,29 @@ Each run is recorded in **Activity** as `DAILY_CHECKS`, with the number of loans
 curl -H "Authorization: Bearer <CRON_SECRET>" https://<your-domain>/api/v1/cron/daily
 ```
 
+## Collectives
+
+Farmers borrow through their collective. Under **Collectives**:
+
+1. **Register a collective** with its name, kind, state and, from its certificate, who registered it, the number and date, its members and its chair and secretary with their phones. A field agent usually does this at the first group meeting.
+2. A loan officer who didn't register it opens it, checks the certificate against what was recorded and chooses **Verify registration**. Until then its members can apply and be scored, but no loan opens.
+3. Register members from the collective's page (**Register a member**), or move an existing farmer on their own page (**Collective**).
+4. If a collective has to be stopped (its executives can't be reached, its registration is in doubt), choose **Suspend** with the reason. **Reinstate** verifies it again.
+
+When a member's loan goes overdue, the collective's page shows the arrears in red and every member's next loan waits. The chair and secretary get an SMS. If the collective pays for the member, record it on the member's loan with **Record repayment**, channel **Paid by the collective**.
+
+## Land evidence
+
+Before any loan on a field opens, the field needs checked land evidence. On the farmer's page, under the field:
+
+1. The field agent chooses **Record land evidence** and enters the document, its number or date, who issued it, the name on it, the collective executive who vouches for the member, and who walked the boundary. If the document is in someone else's name, the agent records who they are to the farmer and that they agreed in writing.
+2. A loan officer who didn't record it checks the document (a photo or the original at the hub) and chooses **Verify**, or **Reject** with what to put right. Land evidence waiting for a check shows as a "Land evidence to check" alert.
+
+If a farmer maps a boundary that takes in someone else's registered field, it is refused and the other field gets an "Another farmer claims this land" alert. Settle it with both farmers and the village head before either field is financed again.
+
 ## Alerts
 
-**Alerts** lists what needs attention: no green-up, unverified crops, crop stress, floods, harvests, missing imagery, overdue loans and farmers who asked to be called back from USSD. Acknowledge an alert when someone has picked it up. Alerts close automatically when their condition clears.
+**Alerts** lists what needs attention: no green-up, unverified crops, crop stress, floods, harvests, missing imagery, overdue loans, land evidence to check, competing claims on a field and farmers who asked to be called back from USSD. Acknowledge an alert when someone has picked it up. Alerts close automatically when their condition clears.
 
 ## Consent forms
 
@@ -64,7 +84,7 @@ Dealers' bank details are entered when the dealer is registered and can be chang
 Farmers pay into the collection account, quoting their loan's payment reference (`SKR-XXXX-XXXX`), which USSD and the reminder messages tell them. Payments arrive through the bank, so an officer records each one in SkyScore:
 
 1. Find the loan by the farmer's name or the reference.
-2. On the loan page, choose **Record repayment** and enter the amount, the channel (branch, transfer or agent) and the bank's transaction or receipt reference.
+2. On the loan page, choose **Record repayment** and enter the amount, the channel (branch, transfer, agent, or paid by the collective) and the bank's transaction or receipt reference.
 3. The farmer receives an SMS receipt with the remaining balance. A full repayment closes the loan; an on-time one raises the farmer's next limit.
 
 A bank reference can be recorded once only, so the same payment cannot be counted twice.

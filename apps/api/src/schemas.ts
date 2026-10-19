@@ -39,7 +39,8 @@ export const FarmerCreateSchema = z.object({
   nin: z.string().regex(/^\d{11}$/, "A NIN has 11 digits").optional().describe("Only the last 4 digits are kept"),
   hub: z.string().max(80).optional().describe("Training hub, e.g. Zaria Youth Agripreneur Hub"),
   trained: z.boolean().optional(),
-  cooperative: z.string().max(80).optional(),
+  collectiveId: z.string().min(3).optional().describe("The farmer's cooperative, association or aggregator company. Farmers apply for loans only through one."),
+  memberRole: z.enum(["MEMBER", "CHAIR", "SECRETARY", "TREASURER"]).optional(),
   language: z.enum(["en", "ha", "yo", "ig", "pcm"]).optional(),
   accountNo: z.string().regex(/^\d{10}$/, "A NUBAN account number has 10 digits").optional().describe("The farmer's own bank account"),
   consent: z.literal(true, { error: "The farmer must agree to the data and BVN check (NDPA 2023)." }),
@@ -83,7 +84,7 @@ export const AcceptInPersonSchema = z.object({ formRef: z.string().trim().min(3)
 export const RedeemSchema = z.object({ dealerId: z.string().optional().describe("Officers redeem on behalf of a dealer") });
 export const RepaySchema = z.object({
   amount: z.number().int().positive(),
-  channel: z.enum(["BRANCH", "TRANSFER", "AGENT"]),
+  channel: z.enum(["BRANCH", "TRANSFER", "AGENT", "COLLECTIVE"]).describe("COLLECTIVE: the member's collective paying on their behalf"),
   bankReference: z.string().trim().min(3).max(80).describe("The bank's transaction or receipt reference"),
 });
 export const MonitorSchema = z.object({ asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
@@ -140,6 +141,58 @@ export const DealerCreateSchema = z.object({
   accountName: z.string().trim().max(80).optional(),
 });
 export const DealerPatchSchema = DealerCreateSchema.partial().extend({ active: z.boolean().optional() });
+
+/* ── Collectives and land evidence ─────────────────────────────────────── */
+
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2026-10-19");
+const text = (max: number) => z.string().trim().min(2).max(max);
+const optional = (s: z.ZodString) => s.nullable().optional();
+
+export const CollectiveCreateSchema = z.object({
+  name: text(100),
+  kind: z.enum(["COOPERATIVE", "ASSOCIATION", "COMPANY"]).describe("Cooperative society, farmers' association or aggregator company"),
+  registrar: optional(text(100)).describe("Who registered it, e.g. Kaduna State Department of Cooperatives, or the Corporate Affairs Commission"),
+  regNo: optional(text(60)).describe("Registration number on its certificate"),
+  registeredOn: isoDate.nullable().optional(),
+  cvn: optional(text(40)).describe("Cooperative Verification Number from the National Cooperative Smart Registry, where issued"),
+  membersDeclared: z.number().int().min(1).max(100_000).nullable().optional().describe("Members on its register"),
+  state: text(40),
+  lga: optional(text(60)),
+  address: optional(text(160)),
+  chairName: optional(text(80)).describe("Chair, or managing director of a company"),
+  chairPhone: phone.nullable().optional(),
+  secretaryName: optional(text(80)),
+  secretaryPhone: phone.nullable().optional(),
+  bankName: optional(text(60)),
+  accountNo: z.string().regex(/^\d{10}$/, "A NUBAN account number has 10 digits").nullable().optional(),
+  accountName: optional(text(100)),
+  offtaker: optional(text(100)).describe("The processor or aggregator that buys the members' harvest"),
+});
+export const CollectivePatchSchema = CollectiveCreateSchema.partial();
+export const CollectiveStatusSchema = z.object({ note: z.string().trim().max(300).optional() });
+export const MembershipSchema = z.object({
+  collectiveId: z.string().min(3).nullable().describe("null takes the farmer out of their collective"),
+  role: z.enum(["MEMBER", "CHAIR", "SECRETARY", "TREASURER"]).optional(),
+});
+
+export const LandCaptureSchema = z.object({
+  tenure: z
+    .enum(["CERTIFICATE_OF_OCCUPANCY", "CUSTOMARY_RIGHT", "ALLOCATION_LETTER", "FAMILY_LAND", "LEASE", "COLLECTIVE_LAND"])
+    .describe("Certificate of Occupancy (state), customary right of occupancy (local government), village or district head's allocation, family land, lease or rent, or the collective's own land"),
+  documentRef: z.string().trim().max(80).optional().describe("Number on the document; required for a Certificate of Occupancy or a customary right"),
+  issuedBy: text(120).describe("Who issued or allocated it, e.g. Kachia Local Government, the Village Head of Kurmin Musa, the family head, the landlord"),
+  issuedOn: isoDate.optional(),
+  validUntil: isoDate.optional().describe("When a lease or rental ends; required for a lease"),
+  holderName: text(80).describe("The name on the document"),
+  holderRelation: z.string().trim().max(60).optional().describe("Who the holder is to the farmer, when it isn't the farmer"),
+  holderConsent: z.boolean().optional().describe("The holder agreed in writing to the farmer using the field for the loan"),
+  attestedBy: text(80).describe("The collective's chair or secretary, confirming this member farms this field"),
+  boundaryWitness: text(80).describe("The neighbour or village head who walked the boundary with the agent"),
+});
+export const LandCheckSchema = z.object({
+  outcome: z.enum(["VERIFIED", "REJECTED"]),
+  note: z.string().trim().max(300).optional().describe("Required when rejecting: what the agent must put right"),
+});
 
 export const PayoutSettleSchema = z.object({
   outcome: z.enum(["SETTLED", "FAILED"]),

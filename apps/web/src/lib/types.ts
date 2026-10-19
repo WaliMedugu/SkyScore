@@ -63,7 +63,10 @@ export interface Farmer {
   bvnCheckedAt: string | null;
   hub: string | null;
   trained: boolean;
-  cooperative: string | null;
+  /** The cooperative, association or aggregator company the farmer borrows through. */
+  collective: CollectiveRef | null;
+  memberRole: MemberRole;
+  joinedAt: string | null;
   language: string;
   accountNo: string | null;
   priorOnTimeLoans: number;
@@ -93,6 +96,119 @@ export interface Farm {
   createdAt: string;
   application: { id: string; status: string; score: number | null; band: string | null; decision: string | null; ghost: boolean; seasonYear: number } | null;
   loan: { id: string; state: string; health: string; principal: number } | null;
+  /** The field's live land evidence (or its latest rejected one). */
+  land: LandRecord | null;
+}
+
+export type CollectiveKind = "COOPERATIVE" | "ASSOCIATION" | "COMPANY";
+export type CollectiveStatus = "PENDING" | "VERIFIED" | "SUSPENDED";
+export type MemberRole = "MEMBER" | "CHAIR" | "SECRETARY" | "TREASURER";
+
+export interface CollectiveRef {
+  id: string;
+  name: string;
+  kind: CollectiveKind;
+  status: CollectiveStatus;
+}
+
+export interface Collective extends CollectiveRef {
+  kindLabel: string;
+  registrar: string | null;
+  regNo: string | null;
+  registeredOn: string | null;
+  cvn: string | null;
+  membersDeclared: number | null;
+  state: string | null;
+  lga: string | null;
+  address: string | null;
+  chairName: string | null;
+  chairPhone: string | null;
+  secretaryName: string | null;
+  secretaryPhone: string | null;
+  bankName: string | null;
+  accountNo: string | null;
+  accountName: string | null;
+  offtaker: string | null;
+  statusNote: string | null;
+  verifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollectiveRow extends Collective {
+  members: number;
+  women: number;
+  openLoans: number;
+  exposure: number;
+  membersInArrears: number;
+  arrears: number;
+  closedLoans: number;
+  repaidLoans: number;
+  lent: number;
+  landWaiting: number;
+}
+
+export interface CollectiveDetail extends Collective {
+  verifiedByName: string | null;
+  createdBy: string | null;
+  book: {
+    exposure: number;
+    openLoans: number;
+    arrears: { loanId: string; farmerId: string; name: string; dueDate: string; owed: number }[];
+    closedLoans: number;
+    repaidLoans: number;
+    onTimeLoans: number;
+    lent: number;
+    limit: number;
+  };
+  members: {
+    id: string;
+    name: string;
+    gender: string | null;
+    age: number | null;
+    phone: string;
+    role: MemberRole;
+    joinedAt: string | null;
+    fields: number;
+    hectares: number;
+    landVerified: number;
+    landWaiting: number;
+    repaidOnTime: number;
+    latestLoan: { id: string; state: string; health: string } | null;
+  }[];
+  events: EventRow[];
+}
+
+export type Tenure = "CERTIFICATE_OF_OCCUPANCY" | "CUSTOMARY_RIGHT" | "ALLOCATION_LETTER" | "FAMILY_LAND" | "LEASE" | "COLLECTIVE_LAND";
+
+export interface LandRecord {
+  id: string;
+  tenure: Tenure;
+  tenureLabel: string;
+  documentRef: string | null;
+  issuedBy: string;
+  issuedOn: string | null;
+  validUntil: string | null;
+  holderName: string;
+  holderRelation: string | null;
+  holderConsent: boolean;
+  attestedBy: string;
+  boundaryWitness: string;
+  status: "SUBMITTED" | "VERIFIED" | "REJECTED" | "REPLACED";
+  note: string | null;
+  capturedBy: string | null;
+  capturedByName: string | null;
+  capturedAt: string;
+  checkedByName: string | null;
+  checkedAt: string | null;
+}
+
+/** One thing that must hold before an approved offer becomes a loan. */
+export interface ReadinessCheck {
+  key: "collective" | "standing" | "exposure" | "land" | "lease";
+  ok: boolean;
+  label: string;
+  detail: string;
 }
 
 export interface Application {
@@ -123,7 +239,11 @@ export interface Application {
   loanId: string | null;
   farm: Farm | null;
   farmer: Farmer | null;
+  /** The borrower of record: the collective that applied for its member. */
+  collective: CollectiveRef | null;
   assessment?: { asOf: string; seasons: SeasonResult[]; score: ScoreResult; offer: Offer | null; clearPhotos: number; photosFound: number } | null;
+  /** On approved and referred applications: what must hold before the loan opens. */
+  readiness?: ReadinessCheck[] | null;
   events?: EventRow[];
 }
 
@@ -223,6 +343,7 @@ export interface Loan {
   updatedAt: string;
   farm: Farm | null;
   farmer: Farmer | null;
+  collective: CollectiveRef | null;
   vouchers: Voucher[];
   journal?: JournalEntry[];
   alerts?: AlertRaw[];
@@ -255,6 +376,7 @@ export interface Alert {
   ackBy: string | null;
   ackAt: string | null;
   farmName: string | null;
+  farmerId: string | null;
   farmerName: string | null;
   farmerPhone: string | null;
   lng: number | null;
@@ -291,6 +413,9 @@ export interface Summary {
   onTimeRate: number | null;
   closedLoans: number;
   lens: BookLens;
+  collectives: { total: number; verified: number; pending: number; suspended: number; inArrears: number; farmersWithout: number };
+  /** Land evidence captured in the field, waiting for an officer. */
+  landWaiting: number;
   alertsOpen: number;
   dealers: number;
   settlement: { pending: number; pendingValue: number };
@@ -402,6 +527,9 @@ export interface ReturningFarmer {
   nextLimit: number;
   status: "READY" | "APPLIED" | "OWES";
   nextApplication: { id: string; status: string } | null;
+  collective: { id: string; name: string; status: CollectiveStatus } | null;
+  /** What has to be in place before next season's loan can open. */
+  needs: ("collective" | "verification" | "land")[];
 }
 
 export interface Stats {

@@ -158,7 +158,14 @@ export function PolicyPage() {
             {num(["lending", "multipliers", "A"], "Band A share of package", { scale: 100, suffix: "%" })}
             {num(["lending", "multipliers", "B"], "Band B share", { scale: 100, suffix: "%" })}
             {num(["lending", "multipliers", "C"], "Band C share (review)", { scale: 100, suffix: "%" })}
+            {num(["lending", "collective", "maxExposure"], "Most a collective may owe", { suffix: "₦", step: 1000000 })}
+            {num(["lending", "collective", "minMembers"], "Members a cooperative needs", { suffix: "members" })}
+            {num(["lending", "maxFieldOverlap"], "Overlap allowed with another field", { scale: 100, suffix: "% of the smaller" })}
           </div>
+          <p className="faint" style={{ fontSize: 12 }}>
+            Farmers borrow through collectives. One member's arrears hold back every member's next loan; boundaries that take in more of a registered field than
+            allowed are refused.
+          </p>
         </div>
         <div className="pad-lg stack gap-16">
           <span className="label sq">Price and terms</span>

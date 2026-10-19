@@ -98,6 +98,12 @@ export function ApplicationDetail() {
   const officer = user?.role === "officer" || user?.role === "admin";
   const sc = a.assessment?.score;
   const refresh = () => qc.invalidateQueries();
+  // What still has to hold before the offer can become a loan (collective, arrears, limit, land evidence, lease).
+  const failing = (a.readiness ?? []).filter((c) => !c.ok);
+  const blocked = failing.length > 0;
+  const blockedWhy = blocked ? `Before the loan can open: ${failing.map((c) => c.label.toLowerCase()).join(", ")}.` : undefined;
+  const fixAt = (key: string) =>
+    ["collective", "standing", "exposure"].includes(key) ? (a.collective ? `/console/collectives/${a.collective.id}` : null) : a.farmer ? `/console/farmers/${a.farmer.id}` : null;
 
   const act = async (fn: () => Promise<unknown>, ok?: string) => {
     setBusy(true);
@@ -130,7 +136,8 @@ export function ApplicationDetail() {
         {a.status === "APPROVED" && (
           <button
             className="btn"
-            disabled={busy}
+            disabled={busy || blocked}
+            title={blockedWhy}
             onClick={() =>
               act(async () => {
                 const r = await post<{ to: string }>(`/applications/${a.id}/otp`);
@@ -143,7 +150,7 @@ export function ApplicationDetail() {
           </button>
         )}
         {a.status === "APPROVED" && !a.consentForm && (
-          <button className="btn ghost" disabled={busy} onClick={() => setPaper(true)}>
+          <button className="btn ghost" disabled={busy || (officer && blocked)} title={officer ? blockedWhy : undefined} onClick={() => setPaper(true)}>
             {officer ? "Record signed consent form" : "Capture signed consent form"}
           </button>
         )}
@@ -166,6 +173,36 @@ export function ApplicationDetail() {
         </div>
       )}
 
+      {a.readiness && (
+        <section className="ruled">
+          <div className={`pad-lg stack gap-12 ${blocked ? "" : "fogbg"}`}>
+            <div className="row between wrap gap-8">
+              <span className="label sq">Before the loan opens</span>
+              <span className="label faint">
+                {blocked ? `${failing.length} to put right; no voucher is issued until then` : "All clear: the farmer can accept the offer"}
+              </span>
+            </div>
+            {a.readiness.map((c) => {
+              const to = !c.ok ? fixAt(c.key) : null;
+              return (
+                <div key={c.key} className="row gap-12 wrap" style={{ alignItems: "baseline", fontSize: 14, borderBottom: "1px solid var(--rule)", paddingBottom: 8 }}>
+                  <Pill status={c.ok ? "VERIFIED" : "DECLINED"} label={c.ok ? "done" : "to do"} />
+                  <span style={{ minWidth: 210, fontWeight: 500 }}>{c.label}</span>
+                  <span className="muted" style={{ flex: "1 1 320px" }}>
+                    {c.detail}
+                  </span>
+                  {to && (
+                    <Link to={to} className="label">
+                      Go to it →
+                    </Link>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {a.status === "APPROVED" && a.consentForm && (
         <div className="row between wrap gap-12 pad-lg accent">
           <span className="stack gap-4">
@@ -179,8 +216,8 @@ export function ApplicationDetail() {
             <span className="row gap-8">
               <button
                 className="btn"
-                disabled={busy || a.consentForm.by === user?.id}
-                title={a.consentForm.by === user?.id ? "Someone else must confirm a form you captured." : undefined}
+                disabled={busy || a.consentForm.by === user?.id || blocked}
+                title={a.consentForm.by === user?.id ? "Someone else must confirm a form you captured." : blockedWhy}
                 onClick={() =>
                   act(async () => {
                     const r = await post<{ loan: Loan }>(`/applications/${a.id}/consent-form`, { formRef: a.consentForm!.ref });
@@ -275,8 +312,14 @@ export function ApplicationDetail() {
                 <span>
                   {a.farmer.gender ?? ""} {a.farmer.age ? `· ${a.farmer.age} years` : ""} · {a.farmer.phone}
                 </span>
-                <span>{a.farmer.hub ?? "No training hub"}</span>
-                <span>{a.farmer.cooperative ?? "No cooperative"}</span>
+                <span>{a.farmer.hub ? `Trained at ${a.farmer.hub}` : "No training hub"}</span>
+                {a.collective ? (
+                  <Link to={`/console/collectives/${a.collective.id}`}>
+                    Borrowing through {a.collective.name} ({a.collective.status === "VERIFIED" ? "verified" : a.collective.status === "PENDING" ? "awaiting verification" : "suspended"}) →
+                  </Link>
+                ) : (
+                  <span className="err">No collective: farmers borrow through one</span>
+                )}
               </div>
               <div className="row gap-8 wrap">
                 <Pill status={a.farmer.bvnVerified ? "VERIFIED" : "PENDING"} label={a.farmer.bvnVerified ? `BVN ${a.farmer.bvnMasked}` : "BVN not verified"} />

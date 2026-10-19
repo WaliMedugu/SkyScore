@@ -52,7 +52,10 @@ export function LoanDetail() {
 
   return (
     <div>
-      <PageHead label={`Loan · ${l.cropLabel}${l.companionLabel ? ` with ${l.companionLabel.toLowerCase()}` : ""} · ${l.seasonYear} season`} title={l.farmer?.name ?? "Loan"}>
+      <PageHead
+        label={`Loan · ${l.cropLabel}${l.companionLabel ? ` with ${l.companionLabel.toLowerCase()}` : ""} · ${l.seasonYear} season${l.collective ? ` · through ${l.collective.name}` : ""}`}
+        title={l.farmer?.name ?? "Loan"}
+      >
         <Pill status={l.state} />
         {l.state !== "REPAID" && <Pill status={l.health} />}
         {open && (
@@ -228,7 +231,9 @@ export function LoanDetail() {
           {(l.repayments ?? []).map((r) => (
             <div key={r.id} className="pad row between gap-12" style={{ borderBottom: "1px solid var(--rule)" }}>
               <span className="stack gap-4">
-                <span>{naira(r.amount)} · {words(r.channel)}</span>
+                <span>
+                  {naira(r.amount)} · {r.channel === "COLLECTIVE" ? `paid by ${l.collective?.name ?? "the collective"}` : words(r.channel)}
+                </span>
                 <span className="label faint">
                   {date(r.created_at)} · ref {r.bank_reference ?? "—"} · {r.recorded_by_name ?? "SkyScore"}
                 </span>
@@ -305,6 +310,7 @@ export function LoanDetail() {
                 <option value="BRANCH">Paid at a branch</option>
                 <option value="TRANSFER">Bank transfer</option>
                 <option value="AGENT">Collected by an agent and banked</option>
+                {l.collective && <option value="COLLECTIVE">Paid by {l.collective.name} on the member's behalf</option>}
               </select>
             </label>
             <label className="field">

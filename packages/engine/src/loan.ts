@@ -116,9 +116,10 @@ export function feesCharged(loanId: string, interest: number, insurance: number)
 }
 
 /** Farmer repays from their Ecobank account (USSD, app or agent). */
-export function repayment(loanId: string, farmerId: string, amount: number, channel: string): JournalEntry {
+/** Money received for a loan, from the farmer or, under joint responsibility, from their collective (`payer`). */
+export function repayment(loanId: string, farmerId: string, amount: number, channel: string, payer = `farmer:${farmerId}`): JournalEntry {
   return entry("REPAYMENT", `Repayment via ${channel}`, [
-    { account: accounts.deposit(`farmer:${farmerId}`), debit: amount, credit: 0 },
+    { account: accounts.deposit(payer), debit: amount, credit: 0 },
     { account: accounts.loan(loanId), debit: 0, credit: amount },
   ]);
 }

@@ -91,6 +91,13 @@ export interface Policy {
     maxRepaymentShare: number;
     /** A companion crop is sown at this share of its normal density; the main crop then yields this share of its sole-crop yield. */
     intercrop: { companionShare: number; mainYieldFactor: number };
+    /**
+     * Farmers borrow through a registered collective. A primary cooperative needs `minMembers` members to
+     * register; `maxExposure` is the most a collective's members may owe at once, across all their loans.
+     */
+    collective: { minMembers: number; maxExposure: number };
+    /** Largest share of a field that may overlap another registered field (GPS walks drift by a few metres). */
+    maxFieldOverlap: number;
   };
   monitor: {
     greenupFromWeek: number;
@@ -195,6 +202,10 @@ export const DEFAULT_POLICY: Policy = {
     voucherValidityDays: 45,
     maxRepaymentShare: 0.5,
     intercrop: { companionShare: 0.5, mainYieldFactor: 0.9 },
+    // Ten members is the floor for registering a primary society (Nigerian Co-operative Societies Act, s. 1);
+    // ₦50m matches NIRSAL's single-obligor limit for cooperatives under its credit risk guarantee.
+    collective: { minMembers: 10, maxExposure: 50_000_000 },
+    maxFieldOverlap: 0.1,
   },
   monitor: {
     greenupFromWeek: 4,

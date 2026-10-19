@@ -103,7 +103,7 @@ alertRoutes.get("/", async (c) => {
   const status = c.req.query("status");
   const filter = status && /^[A-Z]+$/.test(status);
   const rows = await all<Record<string, unknown>>(
-    `SELECT a.*, f.name AS farm_name, f.lng, f.lat, (fr.first_name || ' ' || fr.last_name) AS farmer_name, fr.phone AS farmer_phone, p.full_name AS ack_by_name
+    `SELECT a.*, f.name AS farm_name, f.lng, f.lat, fr.id AS farmer_id, (fr.first_name || ' ' || fr.last_name) AS farmer_name, fr.phone AS farmer_phone, p.full_name AS ack_by_name
      FROM alerts a LEFT JOIN farms f ON f.id = a.farm_id LEFT JOIN farmers fr ON fr.id = f.farmer_id LEFT JOIN profiles p ON p.id = a.ack_by
      ${filter ? "WHERE a.status = ?" : ""} ORDER BY a.created_at DESC LIMIT 300`,
     ...(filter ? [status] : []),
@@ -122,6 +122,7 @@ alertRoutes.get("/", async (c) => {
       ackBy: r.ack_by_name ?? null,
       ackAt: r.ack_at,
       farmName: r.farm_name,
+      farmerId: r.farmer_id ?? null,
       farmerName: r.farmer_name,
       farmerPhone: r.farmer_phone,
       lng: r.lng,

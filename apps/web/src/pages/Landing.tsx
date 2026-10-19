@@ -31,9 +31,9 @@ const PLACES = [
 const STEPS = [
   {
     n: "01",
-    title: "Map the field",
-    text: "A field agent walks the boundary with the SkyScore app, or taps its corners on the satellite map. The farmer consents and their BVN is checked.",
-    bullets: ["GPS boundary walk", "BVN check with consent (NDPA 2023)", "Duplicate-field check", "Works on a basic Android"],
+    title: "The collective applies",
+    text: "No farmer borrows alone. A registered cooperative, farmers' association or aggregator company applies for its members. A field agent walks each member's boundary, and the collective's chair vouches for who farms it.",
+    bullets: ["Registered collectives only", "GPS boundary walk, BVN check", "Land paper checked by an officer", "Overlap check on every field"],
   },
   {
     n: "02",
@@ -50,8 +50,8 @@ const STEPS = [
   {
     n: "04",
     title: "Lend inputs, not cash",
-    text: "The offer is sized to the field: seed, fertiliser and herbicide as a voucher redeemed at a vetted agro-dealer. Tranche two waits until the satellites see the crop come up.",
-    bullets: ["Two-tranche voucher", "Dealer paid by the bank", "Double-entry ledger", "Crop insurance built in"],
+    text: "No cash changes hands. The offer is sized to the field and issued as a voucher for named seed, fertiliser and herbicide at a vetted agro-dealer, whom the bank pays for exactly what was handed over. Tranche two waits until the satellites see the crop come up.",
+    bullets: ["No cash to anyone", "Two-tranche voucher", "Dealer paid by the bank", "Crop insurance built in"],
   },
   {
     n: "05",
@@ -64,8 +64,13 @@ const STEPS = [
 const OBJECTIONS = [
   { k: "Ghost farms", v: "Land with no farming history scores 15 and is declined automatically.", tag: "Fraud" },
   { k: "Clouds", v: "Radar sees through rainy-season cloud; no crop is ever declared missing from clouds alone.", tag: "Coverage" },
-  { k: "The wrong field", v: "GPS walk by an agent, BVN check, and one field can back only one loan.", tag: "Identity" },
-  { k: "Diverted loans", v: "Inputs as vouchers at vetted dealers; tranche two only after green-up.", tag: "Use of funds" },
+  { k: "Lending to individuals", v: "SkyScore doesn't. A registered cooperative, association or aggregator company is the borrower of record, and one member's arrears hold back every member's next loan.", tag: "Policy" },
+  {
+    k: "Someone else's land",
+    v: "Each field carries its land paper, from a Certificate of Occupancy to a village head's allocation or a lease, vouched for by the collective and checked by a loan officer. A boundary that takes in another farmer's field is refused and flagged.",
+    tag: "Land",
+  },
+  { k: "Diverted loans", v: "No cash to spend elsewhere: vouchers for named inputs at vetted dealers, paid by the bank, and tranche two only after the satellites see the crop.", tag: "Use of funds" },
   { k: "Bad weather", v: "Flooding seen from space triggers the crop insurance claim.", tag: "Risk" },
   { k: "Price swings", v: "The harvest is valued at the price when farmers sell to repay, not the year's average, and repayment can never take more than half of it.", tag: "Affordability" },
   { k: "Women farmers", v: "Gender is never part of the score. The bank sees the gender gap, and repayment by gender, on its console.", tag: "Fairness" },

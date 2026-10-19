@@ -124,6 +124,7 @@ export type Decision = "APPROVE" | "REVIEW" | "DECLINE";
 export interface FarmerProfile {
   bvnVerified: boolean;
   trained: boolean;
+  /** Member of a collective (cooperative, farmers' association or aggregator company) whose registration an officer has verified. */
   cooperative: boolean;
   priorOnTimeLoans: number;
 }

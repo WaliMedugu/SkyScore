@@ -1,6 +1,7 @@
 // Row → JSON shapes shared by the web console and the field app. Lists load their related rows in a fixed
 // number of queries (never one query per row), so pages stay fast however long the list is.
 import { accounts, balanceOf, type CropKey, type JournalEntry, type MonitorResult, type Offer, type Polygon } from "@skyscore/engine";
+import { collectiveRef, landDto, loanReadiness, type CollectiveRow, type LandRow } from "./collectives.ts";
 import { all, json, one } from "./db.ts";
 import { getPolicy } from "./policy.ts";
 
@@ -26,6 +27,9 @@ export interface FarmerRow {
   prior_on_time: number;
   ussd_pin_hash: string | null;
   sms_ok: boolean;
+  collective_id: string | null;
+  member_role: string;
+  joined_at: string | null;
   created_by: string | null;
   created_at: string;
 }
@@ -72,6 +76,7 @@ export interface ApplicationRow {
   consent_form_ref: string | null;
   consent_form_by: string | null;
   consent_form_at: string | null;
+  collective_id: string | null;
   created_by: string | null;
   created_at: string;
 }
@@ -96,6 +101,7 @@ export interface LoanRow {
   health: string;
   monitor: MonitorResult | null;
   monitored_at: string | null;
+  collective_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -156,7 +162,7 @@ async function fetchIn<T>(table: string, col: string, ids: string[], order = "")
 const age = (by: number | null) => (by ? new Date().getUTCFullYear() - by : null);
 export const maskPhone = (p: string) => `${p.slice(0, 4)}•••${p.slice(-3)}`;
 
-export function farmerDto(r: FarmerRow) {
+export function farmerDto(r: FarmerRow, collective?: CollectiveRow | null) {
   return {
     id: r.id,
     firstName: r.first_name,
@@ -171,7 +177,9 @@ export function farmerDto(r: FarmerRow) {
     bvnCheckedAt: r.bvn_checked_at,
     hub: r.hub,
     trained: !!r.trained,
-    cooperative: r.cooperative,
+    collective: collectiveRef(collective),
+    memberRole: r.member_role,
+    joinedAt: r.joined_at,
     language: r.language,
     accountNo: r.account_no,
     priorOnTimeLoans: r.prior_on_time,
@@ -182,12 +190,18 @@ export function farmerDto(r: FarmerRow) {
   };
 }
 
-export const farmerProfile = (r: FarmerRow) => ({
+/** What the score knows about the farmer. Membership counts once the collective's registration is verified. */
+export const farmerProfile = (r: FarmerRow, collective?: CollectiveRow | null) => ({
   bvnVerified: !!r.bvn_verified,
   trained: !!r.trained,
-  cooperative: !!r.cooperative,
+  cooperative: collective?.status === "VERIFIED",
   priorOnTimeLoans: r.prior_on_time,
 });
+
+/** The collectives of a set of rows, keyed by id. */
+export async function collectivesOf(ids: (string | null | undefined)[]) {
+  return byKey(await fetchIn<CollectiveRow>("collectives", "id", uniq(ids)), "id");
+}
 
 export function journalEntries(rows: { id: number; kind: JournalEntry["kind"]; memo: string; postings: unknown; created_at: string }[]) {
   return rows.map((r) => ({ id: r.id, kind: r.kind, memo: r.memo, postings: json<JournalEntry["postings"]>(r.postings) ?? [], createdAt: r.created_at }));
@@ -225,12 +239,22 @@ interface Related {
   dealers: Map<string, DealerRow>;
   analyses: Map<string, { id: string; status: string; source: string }>;
   loans: Map<string, LoanRow>;
+  collectives: Map<string, CollectiveRow>;
+  land: Map<string, LandRow>;
 }
 
-async function related(o: { farmerIds?: string[]; farmIds?: string[]; loanIds?: string[]; appIds?: string[]; dealerIds?: string[]; analysisIds?: string[] }): Promise<Related> {
+async function related(o: {
+  farmerIds?: string[];
+  farmIds?: string[];
+  loanIds?: string[];
+  appIds?: string[];
+  dealerIds?: string[];
+  analysisIds?: string[];
+  collectiveIds?: (string | null)[];
+}): Promise<Related> {
   const farmIds = uniq(o.farmIds ?? []);
   const loanIds = uniq(o.loanIds ?? []);
-  const [farms, latestApps, latestLoans, loansOfApps, vouchers, journal, analyses, loans] = await Promise.all([
+  const [farms, latestApps, latestLoans, loansOfApps, vouchers, journal, analyses, loans, land] = await Promise.all([
     fetchIn<FarmRow>("farms", "id", farmIds),
     farmIds.length
       ? all<ApplicationRow>(`SELECT DISTINCT ON (farm_id) * FROM applications WHERE ${inList("farm_id")} ORDER BY farm_id, created_at DESC`, JSON.stringify(farmIds))
@@ -243,10 +267,31 @@ async function related(o: { farmerIds?: string[]; farmIds?: string[]; loanIds?: 
     fetchIn<{ id: number; loan_id: string; kind: JournalEntry["kind"]; memo: string; postings: unknown; created_at: string }>("journal", "loan_id", loanIds, "ORDER BY id"),
     o.analysisIds?.length ? all<{ id: string; status: string; source: string }>(`SELECT id, status, source FROM analyses WHERE ${inList("id")}`, JSON.stringify(uniq(o.analysisIds))) : Promise.resolve([]),
     fetchIn<LoanRow>("loans", "id", loanIds),
+    // Each field's live land evidence, or its latest rejected one.
+    farmIds.length
+      ? all<LandRow>(
+          `SELECT DISTINCT ON (farm_id) * FROM land_records WHERE ${inList("farm_id")} AND status <> 'REPLACED'
+           ORDER BY farm_id, (status IN ('SUBMITTED','VERIFIED')) DESC, captured_at DESC`,
+          JSON.stringify(farmIds),
+        )
+      : Promise.resolve([] as LandRow[]),
   ]);
   const farmerIds = uniq([...(o.farmerIds ?? []), ...farms.map((f) => f.farmer_id)]);
   const dealerIds = uniq([...(o.dealerIds ?? []), ...vouchers.map((v) => v.dealer_id)]);
-  const [farmers, dealers] = await Promise.all([fetchIn<FarmerRow>("farmers", "id", farmerIds), fetchIn<DealerRow>("dealers", "id", dealerIds)]);
+  const named = uniq([...(o.collectiveIds ?? []), ...loans.map((l) => l.collective_id)]);
+  const [farmers, dealers, collectiveRows] = await Promise.all([
+    fetchIn<FarmerRow>("farmers", "id", farmerIds),
+    fetchIn<DealerRow>("dealers", "id", dealerIds),
+    // The collectives named here and those of the farmers, in the same round trip as the farmers.
+    farmerIds.length || named.length
+      ? all<CollectiveRow>(
+          `SELECT * FROM collectives WHERE ${inList("id")} OR id IN (SELECT collective_id FROM farmers WHERE ${inList("id")})`,
+          JSON.stringify(named),
+          JSON.stringify(farmerIds),
+        )
+      : Promise.resolve([] as CollectiveRow[]),
+  ]);
+  const collectives = byKey(collectiveRows, "id");
   const journals = new Map<string, ReturnType<typeof journalEntries>>();
   for (const [loanId, rows] of groupBy(journal, "loan_id")) journals.set(loanId, journalEntries(rows));
   return {
@@ -260,8 +305,15 @@ async function related(o: { farmerIds?: string[]; farmIds?: string[]; loanIds?: 
     dealers: byKey(dealers, "id"),
     analyses: byKey(analyses, "id"),
     loans: byKey(loans, "id"),
+    collectives,
+    land: byKey(land, "farm_id"),
   };
 }
+
+const farmerOf = (rel: Related, farmerId: string) => {
+  const f = rel.farmers.get(farmerId);
+  return f ? farmerDto(f, f.collective_id ? rel.collectives.get(f.collective_id) : null) : null;
+};
 
 /* ── Farms ─────────────────────────────────────────────────────────────── */
 
@@ -292,6 +344,7 @@ function farmShape(r: FarmRow, rel: Related) {
       ? { id: app.id, status: app.status, score: app.score, band: app.band, decision: app.decision, ghost: !!app.ghost, seasonYear: app.season_year }
       : null,
     loan: loan ? { id: loan.id, state: loan.state, health: loan.health, principal: loan.principal } : null,
+    land: rel.land.has(r.id) ? landDto(rel.land.get(r.id)!) : null,
   };
 }
 
@@ -367,13 +420,19 @@ function loanShape(l: LoanRow, rel: Related) {
     createdAt: l.created_at,
     updatedAt: l.updated_at,
     farm: farm ? farmShape(farm, rel) : null,
-    farmer: farmer ? farmerDto(farmer) : null,
+    farmer: farmer ? farmerOf(rel, farmer.id) : null,
+    collective: collectiveRef(l.collective_id ? rel.collectives.get(l.collective_id) : null),
     vouchers,
   };
 }
 
 export async function loanDtos(rows: LoanRow[]) {
-  const rel = await related({ farmIds: rows.map((l) => l.farm_id), farmerIds: rows.map((l) => l.farmer_id), loanIds: rows.map((l) => l.id) });
+  const rel = await related({
+    farmIds: rows.map((l) => l.farm_id),
+    farmerIds: rows.map((l) => l.farmer_id),
+    loanIds: rows.map((l) => l.id),
+    collectiveIds: rows.map((l) => l.collective_id),
+  });
   for (const l of rows) rel.loans.set(l.id, l);
   return rows.map((l) => loanShape(l, rel));
 }
@@ -425,7 +484,9 @@ function applicationShape(a: ApplicationRow, rel: Related) {
     analysisSource: analysis?.source ?? null,
     loanId: rel.loanOfApp.get(a.id) ?? null,
     farm: farm ? farmShape(farm, rel) : null,
-    farmer: farmer ? farmerDto(farmer) : null,
+    farmer: farmer ? farmerOf(rel, farmer.id) : null,
+    // The borrower of record: the collective that applied for its member.
+    collective: collectiveRef(a.collective_id ? rel.collectives.get(a.collective_id) : null),
   };
 }
 
@@ -435,21 +496,27 @@ export async function applicationDtos(rows: ApplicationRow[]) {
     farmerIds: rows.map((a) => a.farmer_id),
     appIds: rows.map((a) => a.id),
     analysisIds: rows.map((a) => a.analysis_id ?? ""),
+    collectiveIds: rows.map((a) => a.collective_id),
   });
   return rows.map((a) => applicationShape(a, rel));
 }
 
 export async function applicationDetail(a: ApplicationRow) {
-  const [base] = await applicationDtos([a]);
-  const events = await all(
-    "SELECT e.*, p.full_name AS actor_name FROM events e LEFT JOIN profiles p ON p.id = e.actor WHERE e.entity = 'application' AND e.entity_id = ? ORDER BY e.id DESC",
-    a.id,
-  );
-  const formBy = a.consent_form_by ? await one<{ full_name: string }>("SELECT full_name FROM profiles WHERE id = ?", a.consent_form_by) : null;
+  const [[base], events, formBy, readiness] = await Promise.all([
+    applicationDtos([a]),
+    all(
+      "SELECT e.*, p.full_name AS actor_name FROM events e LEFT JOIN profiles p ON p.id = e.actor WHERE e.entity = 'application' AND e.entity_id = ? ORDER BY e.id DESC",
+      a.id,
+    ),
+    a.consent_form_by ? one<{ full_name: string }>("SELECT full_name FROM profiles WHERE id = ?", a.consent_form_by) : Promise.resolve(undefined),
+    // What still has to hold before the offer can become a loan.
+    ["APPROVED", "REVIEW"].includes(a.status) ? loanReadiness(a) : Promise.resolve(null),
+  ]);
   return {
     ...base,
     consentForm: base.consentForm ? { ...base.consentForm, byName: formBy?.full_name ?? null } : null,
     assessment: json(a.assessment),
+    readiness,
     events,
   };
 }

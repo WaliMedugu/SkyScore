@@ -26,6 +26,7 @@ export function ConsoleLayout() {
     { to: "/console", label: "Overview", end: true },
     { to: "/console/applications", label: "Applications", count: s?.applications.byStatus.REVIEW },
     { to: "/console/loans", label: "Loans" },
+    { to: "/console/collectives", label: "Collectives", count: s?.collectives?.pending },
     { to: "/console/farmers", label: "Farmers" },
     { to: "/console/alerts", label: "Alerts", count: s?.alertsOpen },
     { to: "/console/settlement", label: "Settlement", count: s?.settlement.pending, show: officer },

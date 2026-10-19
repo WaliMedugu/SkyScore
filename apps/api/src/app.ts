@@ -8,6 +8,7 @@ import type { AppEnv } from "./auth.ts";
 import { openApiDoc } from "./openapi.ts";
 import { refreshPolicy } from "./policy.ts";
 import { cronRoutes, settlementRoutes, staffRoutes } from "./routes/admin.ts";
+import { collectiveRoutes } from "./routes/collectives.ts";
 import { alertRoutes, dealerRoutes, eventRoutes, meRoutes, policyRoutes, portfolioRoutes, smsRoutes } from "./routes/console.ts";
 import { farmRoutes, farmerRoutes } from "./routes/farmers.ts";
 import { applicationRoutes, loanRoutes, voucherRoutes } from "./routes/lending.ts";
@@ -41,6 +42,7 @@ export function createApp() {
   const v1 = "/api/v1";
   app.route(v1, publicRoutes);
   app.route(`${v1}/me`, meRoutes);
+  app.route(`${v1}/collectives`, collectiveRoutes);
   app.route(`${v1}/farmers`, farmerRoutes);
   app.route(`${v1}/farms`, farmRoutes);
   app.route(`${v1}/applications`, applicationRoutes);

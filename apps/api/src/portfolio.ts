@@ -8,6 +8,19 @@ const OPEN = "('ACTIVE','T2_RELEASED','T2_HELD','RESTRUCTURED','DEFAULTED')";
 
 export async function portfolioSummary() {
   const n = async (sql: string) => (await one<{ n: number }>(sql))?.n ?? 0;
+  // Started together with the figures below, so the summary costs as few round trips as possible.
+  const lensP = bookLens();
+  const groupsP = Promise.all([
+    one<{ total: number; verified: number; pending: number; suspended: number; in_arrears: number }>(`
+      SELECT COUNT(*)::int total,
+        COUNT(*) FILTER (WHERE status = 'VERIFIED')::int verified,
+        COUNT(*) FILTER (WHERE status = 'PENDING')::int pending,
+        COUNT(*) FILTER (WHERE status = 'SUSPENDED')::int suspended,
+        COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM loans l WHERE l.collective_id = c.id AND l.state = 'DEFAULTED'))::int in_arrears
+      FROM collectives c`),
+    n("SELECT COUNT(*)::int n FROM farmers WHERE collective_id IS NULL"),
+    n("SELECT COUNT(*)::int n FROM land_records WHERE status = 'SUBMITTED'"),
+  ]);
   const [byStatusRows, byStateRows, healthRows, ledger, ghost, avg, approved, closed, farmers, farms, hectares, appsTotal, alertsOpen, dealers, payouts] = await Promise.all([
     all<{ status: string; n: number }>("SELECT status, COUNT(*)::int n FROM applications GROUP BY status"),
     all<{ state: string; n: number }>("SELECT state, COUNT(*)::int n FROM loans GROUP BY state"),
@@ -39,6 +52,7 @@ export async function portfolioSummary() {
     n("SELECT COUNT(*)::int n FROM dealers WHERE active"),
     one<{ n: number; total: number }>("SELECT COUNT(*)::int n, COALESCE(SUM(amount),0)::bigint total FROM payouts WHERE status = 'PENDING'"),
   ]);
+  const [groups, unattached, landWaiting] = await groupsP;
   const health = Object.fromEntries(healthRows.map((r) => [r.health, r.n]));
   const sum = (k: "disbursed" | "repaid" | "insurance") => Math.round(ledger.reduce((s, r) => s + r[k], 0));
   return {
@@ -62,7 +76,17 @@ export async function portfolioSummary() {
     repaymentRate: closed?.closed ? Math.round(((closed.repaid ?? 0) / closed.closed) * 1000) / 10 : null,
     onTimeRate: closed?.closed ? Math.round(((closed.on_time ?? 0) / closed.closed) * 1000) / 10 : null,
     closedLoans: closed?.closed ?? 0,
-    lens: await bookLens(),
+    lens: await lensP,
+    // Farmers borrow through collectives; these say how much of the book is ready to.
+    collectives: {
+      total: groups?.total ?? 0,
+      verified: groups?.verified ?? 0,
+      pending: groups?.pending ?? 0,
+      suspended: groups?.suspended ?? 0,
+      inArrears: groups?.in_arrears ?? 0,
+      farmersWithout: unattached,
+    },
+    landWaiting,
     alertsOpen,
     dealers,
     settlement: { pending: payouts?.n ?? 0, pendingValue: payouts?.total ?? 0 },
@@ -156,6 +180,10 @@ export async function returningFarmers() {
     gender: string | null;
     hub: string | null;
     prior_on_time: number;
+    collective_id: string | null;
+    collective_name: string | null;
+    collective_status: string | null;
+    land_status: string | null;
     loan_id: string;
     state: string;
     crop: string;
@@ -170,11 +198,14 @@ export async function returningFarmers() {
     last_paid: string | null;
   }>(`
     SELECT f.id farmer_id, f.first_name, f.last_name, f.gender, f.hub, f.prior_on_time,
+      f.collective_id, c.name collective_name, c.status collective_status, lr.status land_status,
       l.id loan_id, l.state, l.crop, l.principal, l.due_date, l.season_year,
       fm.id farm_id, fm.name farm_name, fm.area_ha, fm.crop farm_crop, fm.planting_month, r.last_paid
     FROM farmers f
     JOIN LATERAL (SELECT * FROM loans WHERE farmer_id = f.id ORDER BY created_at DESC LIMIT 1) l ON true
     JOIN farms fm ON fm.id = l.farm_id
+    LEFT JOIN collectives c ON c.id = f.collective_id
+    LEFT JOIN LATERAL (SELECT status FROM land_records WHERE farm_id = fm.id AND status IN ('SUBMITTED','VERIFIED') LIMIT 1) lr ON true
     LEFT JOIN LATERAL (SELECT MAX(created_at) last_paid FROM repayments WHERE loan_id = l.id) r ON true
     WHERE l.state IN ('REPAID','DEFAULTED')
     ORDER BY r.last_paid DESC NULLS LAST`);
@@ -207,6 +238,13 @@ export async function returningFarmers() {
       nextLimit: caps[Math.min(r.prior_on_time, caps.length - 1)],
       status: r.state === "DEFAULTED" ? "OWES" : app ? "APPLIED" : "READY",
       nextApplication: app ? { id: app.id, status: app.status } : null,
+      collective: r.collective_id ? { id: r.collective_id, name: r.collective_name, status: r.collective_status } : null,
+      // What has to be in place before next season's loan can open.
+      needs: [
+        !r.collective_id && "collective",
+        r.collective_id && r.collective_status !== "VERIFIED" && "verification",
+        r.land_status !== "VERIFIED" && "land",
+      ].filter((x): x is "collective" | "verification" | "land" => !!x),
     };
   });
 }

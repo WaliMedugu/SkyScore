@@ -1,22 +1,41 @@
-// Farmers and their fields (field agents and loan officers).
+// Farmers, their collectives and their fields (field agents and loan officers).
 import { Hono } from "hono";
-import { areaHa, bbox, centroid, pointInPolygon, polygonKey, round, type CropKey, type Polygon } from "@skyscore/engine";
+import { areaHa, bbox, centroid, overlapHa, polygonKey, round, type CropKey, type Polygon } from "@skyscore/engine";
 import { analysisDto, startAnalysis } from "../analysis.ts";
-import { requireAuth, type AppEnv } from "../auth.ts";
+import { requireAuth, requireRole, type AppEnv } from "../auth.ts";
+import { captureLand, checkLand, getCollective, landHistory, setMembership, type CollectiveRow } from "../collectives.ts";
 import { config } from "../config.ts";
-import { all, json, logEvent, now, one, run, tx } from "../db.ts";
+import { all, businessDate, json, logEvent, now, one, run, tx } from "../db.ts";
 import { decisionDate, getFarm, getFarmer, setUssdPin } from "../lending.ts";
 import { getPolicy } from "../policy.ts";
 import { bvnChecker, bvnHash } from "../providers/bvn.ts";
 import { sendSms, smsFor } from "../providers/sms.ts";
-import { BvnSchema, FarmCreateSchema, FarmerCreateSchema, SmsSwitchSchema, UssdPinSchema } from "../schemas.ts";
+import { BvnSchema, FarmCreateSchema, FarmerCreateSchema, LandCaptureSchema, LandCheckSchema, MembershipSchema, SmsSwitchSchema, UssdPinSchema } from "../schemas.ts";
 import { ApiError, body, conflict, id, notFound } from "../util.ts";
-import { applicationDtos, farmDto, farmDtos, farmerDto, farmerProfile, loanDtos, type ApplicationRow, type FarmRow, type FarmerRow, type LoanRow } from "../views.ts";
+import {
+  applicationDtos,
+  collectivesOf,
+  farmDto,
+  farmDtos,
+  farmerDto,
+  farmerProfile,
+  loanDtos,
+  type ApplicationRow,
+  type FarmRow,
+  type FarmerRow,
+  type LoanRow,
+} from "../views.ts";
 
 const intParam = (v: string | undefined, lo: number, hi: number, dflt: number) => {
   const n = Number(v);
   return Number.isInteger(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
 };
+
+/** A farmer as the API returns them, with their collective. */
+async function farmerOut(f: FarmerRow) {
+  const c = f.collective_id ? await one<CollectiveRow>("SELECT * FROM collectives WHERE id = ?", f.collective_id) : null;
+  return farmerDto(f, c);
+}
 
 /* ── Farmers ───────────────────────────────────────────────────────────── */
 
@@ -25,17 +44,28 @@ farmerRoutes.use("*", requireAuth("agent", "officer"));
 
 farmerRoutes.get("/", async (c) => {
   const q = (c.req.query("q") ?? "").trim();
+  const collectiveId = c.req.query("collectiveId");
   const limit = intParam(c.req.query("limit"), 1, 200, 50);
   const offset = intParam(c.req.query("offset"), 0, 1_000_000, 0);
   const digits = q.replace(/\D/g, "");
-  const where = q ? "WHERE (first_name || ' ' || last_name) ILIKE ? OR phone LIKE ? OR id = ? OR hub ILIKE ?" : "";
-  const params = q ? [`%${q}%`, digits ? `%${digits}%` : "-", q, `%${q}%`] : [];
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (q) {
+    where.push("((first_name || ' ' || last_name) ILIKE ? OR phone LIKE ? OR id = ? OR hub ILIKE ? OR collective_id IN (SELECT id FROM collectives WHERE name ILIKE ?))");
+    params.push(`%${q}%`, digits ? `%${digits}%` : "-", q, `%${q}%`, `%${q}%`);
+  }
+  if (collectiveId === "none") where.push("collective_id IS NULL");
+  else if (collectiveId) {
+    where.push("collective_id = ?");
+    params.push(collectiveId);
+  }
+  const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const [rows, total] = await Promise.all([
-    all<FarmerRow>(`SELECT * FROM farmers ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`, ...params, limit, offset),
-    one<{ n: number }>(`SELECT COUNT(*)::int n FROM farmers ${where}`, ...params),
+    all<FarmerRow>(`SELECT * FROM farmers ${w} ORDER BY created_at DESC LIMIT ? OFFSET ?`, ...params, limit, offset),
+    one<{ n: number }>(`SELECT COUNT(*)::int n FROM farmers ${w}`, ...params),
   ]);
   const ids = JSON.stringify(rows.map((r) => r.id));
-  const [farms, loans] = rows.length
+  const [farms, loans, collectives] = rows.length
     ? await Promise.all([
         all<{ farmer_id: string; n: number; ha: number }>(
           "SELECT farmer_id, COUNT(*)::int n, COALESCE(SUM(area_ha),0)::float8 ha FROM farms WHERE farmer_id IN (SELECT jsonb_array_elements_text(?::jsonb)) GROUP BY farmer_id",
@@ -45,8 +75,9 @@ farmerRoutes.get("/", async (c) => {
           "SELECT DISTINCT ON (farmer_id) farmer_id, id, state, health FROM loans WHERE farmer_id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY farmer_id, created_at DESC",
           ids,
         ),
+        collectivesOf(rows.map((r) => r.collective_id)),
       ])
-    : [[], []];
+    : [[], [], new Map<string, CollectiveRow>()];
   const farmsBy = new Map(farms.map((f) => [f.farmer_id, f]));
   const loanBy = new Map(loans.map((l) => [l.farmer_id, l]));
   return c.json({
@@ -54,7 +85,7 @@ farmerRoutes.get("/", async (c) => {
     items: rows.map((r) => {
       const l = loanBy.get(r.id);
       return {
-        ...farmerDto(r),
+        ...farmerDto(r, r.collective_id ? collectives.get(r.collective_id) : null),
         farms: farmsBy.get(r.id)?.n ?? 0,
         hectares: round(farmsBy.get(r.id)?.ha ?? 0, 2),
         latestLoan: l ? { id: l.id, state: l.state, health: l.health } : null,
@@ -76,6 +107,8 @@ farmerRoutes.post("/", async (c) => {
   const b = await body(c, FarmerCreateSchema);
   const user = c.get("user");
   if (await one("SELECT 1 FROM farmers WHERE phone = ?", b.phone)) throw conflict("A farmer with this phone number is already registered.");
+  const collective = b.collectiveId ? await getCollective(b.collectiveId) : null;
+  if (collective?.status === "SUSPENDED") throw conflict(`${collective.name} is suspended, so it can't take new members.`);
   // A BVN is checked at registration when the BVN service is available; otherwise it is verified later.
   let bvn: Awaited<ReturnType<typeof checkBvn>> | null = null;
   let bvnNote: string | null = null;
@@ -92,8 +125,8 @@ farmerRoutes.post("/", async (c) => {
   await tx(async () => {
     await run(
       `INSERT INTO farmers(id, first_name, last_name, phone, gender, birth_year, bvn_hash, bvn_last4, bvn_verified, bvn_checked_at, bvn_provider,
-         nin_last4, hub, trained, cooperative, language, account_no, consent_at, created_by, created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         nin_last4, hub, trained, collective_id, member_role, joined_at, language, account_no, consent_at, created_by, created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       fid,
       b.firstName,
       b.lastName,
@@ -108,14 +141,24 @@ farmerRoutes.post("/", async (c) => {
       b.nin ? b.nin.slice(-4) : null,
       b.hub ?? null,
       b.trained ?? false,
-      b.cooperative ?? null,
+      collective?.id ?? null,
+      collective ? (b.memberRole ?? "MEMBER") : "MEMBER",
+      collective ? businessDate() : null,
       b.language ?? "en",
       b.accountNo ?? null,
       at,
       user.id,
       at,
     );
-    await logEvent("farmer", fid, "REGISTERED", `${b.firstName} ${b.lastName} registered${b.hub ? ` at ${b.hub}` : ""}; consent recorded.`, user.id, { bvn: bvn?.verified ?? null });
+    await logEvent(
+      "farmer",
+      fid,
+      "REGISTERED",
+      `${b.firstName} ${b.lastName} registered${collective ? ` as a member of ${collective.name}` : ""}${b.hub ? ` at ${b.hub}` : ""}; consent recorded.`,
+      user.id,
+      { bvn: bvn?.verified ?? null },
+    );
+    if (collective) await logEvent("collective", collective.id, "MEMBER_JOINED", `${b.firstName} ${b.lastName} joined as ${(b.memberRole ?? "MEMBER").toLowerCase()}.`, user.id);
     await sendSms(b.phone, `Welcome to SkyScore by Ecobank, ${b.firstName}! Your agent ${user.name} registered you. We never ask for your PIN.`, "INFO");
   });
   const farmer = await getFarmer(fid);
@@ -124,7 +167,7 @@ farmerRoutes.post("/", async (c) => {
     : bvnNote
       ? { verified: false, nameMatch: false, provider: null, message: bvnNote }
       : null;
-  return c.json({ farmer: farmerDto(farmer), bvn: bvnResult }, 201);
+  return c.json({ farmer: farmerDto(farmer, collective), bvn: bvnResult }, 201);
 });
 
 farmerRoutes.get("/:id", async (c) => {
@@ -135,13 +178,16 @@ farmerRoutes.get("/:id", async (c) => {
     all<LoanRow>("SELECT * FROM loans WHERE farmer_id = ? ORDER BY created_at DESC", f.id),
     smsFor(f.phone, 30),
   ]);
-  return c.json({
-    ...farmerDto(f),
-    farms: await farmDtos(farms),
-    applications: await applicationDtos(apps),
-    loans: await loanDtos(loans),
-    sms,
-  });
+  const [farmer, farmList, appList, loanList] = await Promise.all([farmerOut(f), farmDtos(farms), applicationDtos(apps), loanDtos(loans)]);
+  return c.json({ ...farmer, farms: farmList, applications: appList, loans: loanList, sms });
+});
+
+/** Put the farmer in a collective, change their role in it, or take them out (collectiveId null). */
+farmerRoutes.post("/:id/collective", async (c) => {
+  const b = await body(c, MembershipSchema);
+  const f = await getFarmer(c.req.param("id"));
+  await setMembership(f.id, b.collectiveId, b.role ?? "MEMBER", c.get("user").id);
+  return c.json({ farmer: await farmerOut(await getFarmer(f.id)) });
 });
 
 farmerRoutes.post("/:id/verify-bvn", async (c) => {
@@ -158,7 +204,7 @@ farmerRoutes.post("/:id/verify-bvn", async (c) => {
     f.id,
   );
   await logEvent("farmer", f.id, r.verified ? "BVN_VERIFIED" : "BVN_FAILED", r.message, c.get("user").id);
-  return c.json({ verified: r.verified, nameMatch: r.nameMatch, provider: r.provider, message: r.message, farmer: farmerDto(await getFarmer(f.id)) });
+  return c.json({ verified: r.verified, nameMatch: r.nameMatch, provider: r.provider, message: r.message, farmer: await farmerOut(await getFarmer(f.id)) });
 });
 
 farmerRoutes.post("/:id/ussd-pin", async (c) => {
@@ -174,7 +220,7 @@ farmerRoutes.post("/:id/sms", async (c) => {
   const { on } = await body(c, SmsSwitchSchema);
   await run("UPDATE farmers SET sms_ok = ? WHERE id = ?", on, f.id);
   await logEvent("farmer", f.id, on ? "SMS_ON" : "SMS_OFF", `SMS switched ${on ? "on" : "off"} at the farmer's request.`, c.get("user").id);
-  return c.json({ farmer: farmerDto(await getFarmer(f.id)) });
+  return c.json({ farmer: await farmerOut(await getFarmer(f.id)) });
 });
 
 /* ── Fields ────────────────────────────────────────────────────────────── */
@@ -190,15 +236,23 @@ farmRoutes.get("/", async (c) => {
   return c.json(await farmDtos(rows));
 });
 
-/** A field already registered under this boundary, or overlapping it, can't back a second loan. */
-async function overlapping(polygon: Polygon) {
+/**
+ * Registered fields that share land with this boundary, largest share first. The share is measured against the
+ * smaller of the two fields, so a small plot drawn inside a big one counts in full.
+ */
+async function overlaps(polygon: Polygon) {
   const [x0, y0, x1, y1] = bbox(polygon);
-  const c0 = centroid(polygon);
+  // Fields are stored by their centre; a neighbour up to ~1 km past this field's edge could still reach into it.
   const near = await all<FarmRow>("SELECT * FROM farms WHERE lng BETWEEN ? AND ? AND lat BETWEEN ? AND ?", x0 - 0.01, x1 + 0.01, y0 - 0.01, y1 + 0.01);
-  return near.find((f) => {
-    const p = json<Polygon>(f.polygon)!;
-    return f.polygon_key === polygonKey(polygon) || pointInPolygon(c0, p) || pointInPolygon([f.lng, f.lat], polygon);
-  });
+  const area = areaHa(polygon);
+  const key = polygonKey(polygon);
+  return near
+    .map((f) => {
+      const shared = f.polygon_key === key ? Math.min(area, f.area_ha) : overlapHa(polygon, json<Polygon>(f.polygon)!);
+      return { farm: f, sharedHa: shared, share: shared / Math.max(1e-9, Math.min(area, f.area_ha)) };
+    })
+    .filter((o) => o.sharedHa > 0)
+    .sort((a, b) => b.share - a.share);
 }
 
 farmRoutes.post("/", async (c) => {
@@ -206,10 +260,40 @@ farmRoutes.post("/", async (c) => {
   const user = c.get("user");
   const farmer = await getFarmer(b.farmerId);
   const polygon = b.polygon as Polygon;
-  const clash = await overlapping(polygon);
+  // GPS walks drift by a few metres, so neighbours may touch; claiming a real share of someone's field may not.
+  const clash = (await overlaps(polygon)).find((o) => o.share > getPolicy().lending.maxFieldOverlap);
   if (clash) {
-    const who = clash.farmer_id === farmer.id ? "this farmer" : "another farmer";
-    throw conflict(`This boundary overlaps "${clash.name}", already registered to ${who}. One field can back only one loan.`);
+    const pct = Math.round(clash.share * 100);
+    if (clash.farm.farmer_id === farmer.id)
+      throw conflict(`This boundary covers ${pct}% of "${clash.farm.name}", already registered for ${farmer.first_name}. Use that field instead of mapping it again.`);
+    const owner = await one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", clash.farm.farmer_id);
+    const ownerName = owner ? `${owner.first_name} ${owner.last_name}` : "another farmer";
+    // Someone else claiming the same land is worth an officer's attention, whoever turns out to be right.
+    await tx(async () => {
+      await logEvent(
+        "farm",
+        clash.farm.id,
+        "OVERLAP_REFUSED",
+        `A boundary for ${farmer.first_name} ${farmer.last_name} covering ${pct}% (${round(clash.sharedHa, 2)} ha) of this field was refused.`,
+        user.id,
+      );
+      if (!(await one("SELECT 1 FROM alerts WHERE type = 'LAND_CLAIM' AND status = 'OPEN' AND farm_id = ?", clash.farm.id)))
+        await run(
+          "INSERT INTO alerts(id, loan_id, farm_id, type, severity, title, detail, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+          id("alr"),
+          null,
+          clash.farm.id,
+          "LAND_CLAIM",
+          "WARN",
+          "Another farmer claims this land",
+          `${user.name} tried to map ${pct}% of ${clash.farm.name} (${ownerName}) as ${farmer.first_name} ${farmer.last_name}'s field. Check who farms it with the village head before either is financed again.`,
+          "OPEN",
+          now(),
+        );
+    });
+    throw conflict(
+      `This boundary covers ${pct}% (${round(clash.sharedHa, 2)} ha) of "${clash.farm.name}", registered to ${ownerName}. One piece of land backs one farmer's loan: walk the boundary again with both farmers and the village head.`,
+    );
   }
   const crop = b.crop as CropKey;
   const [lng, lat] = centroid(polygon);
@@ -250,10 +334,11 @@ farmRoutes.get("/:id/analysis", async (c) => {
   const farm = await getFarm(c.req.param("id"));
   if (!farm.analysis_id) throw new ApiError(404, "This field hasn't been analysed yet.");
   const farmer = await one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", farm.farmer_id);
+  const collective = farmer?.collective_id ? await one<CollectiveRow>("SELECT * FROM collectives WHERE id = ?", farmer.collective_id) : null;
   const app = await one<ApplicationRow>("SELECT * FROM applications WHERE farm_id = ? ORDER BY created_at DESC LIMIT 1", farm.id);
   const asOfQ = c.req.query("asOf");
   const dto = await analysisDto(farm.analysis_id, {
-    farmer: farmer ? farmerProfile(farmer) : undefined,
+    farmer: farmer ? farmerProfile(farmer, collective) : undefined,
     asOf: asOfQ && /^\d{4}-\d{2}-\d{2}$/.test(asOfQ) ? asOfQ : app ? decisionDate(app.season_year) : undefined,
     crop: farm.crop,
     plantingMonth: farm.planting_month ?? undefined,
@@ -270,4 +355,27 @@ farmRoutes.post("/:id/analyse", async (c) => {
   await run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, farm.id);
   if (config.serverless) await job.finished;
   return c.json({ jobId: job.id, analysisId: job.analysisId, status: job.status }, config.serverless ? 200 : 202);
+});
+
+/* ── Land evidence ─────────────────────────────────────────────────────── */
+
+farmRoutes.get("/:id/land", async (c) => {
+  const farm = await getFarm(c.req.param("id"));
+  return c.json(await landHistory(farm.id));
+});
+
+/** A field agent records the land document, the collective's attestation and the boundary witness. */
+farmRoutes.post("/:id/land", async (c) => {
+  const b = await body(c, LandCaptureSchema);
+  const farm = await getFarm(c.req.param("id"));
+  await captureLand(farm.id, b, c.get("user").id);
+  return c.json({ farm: await farmDto(await getFarm(farm.id)), history: await landHistory(farm.id) }, 201);
+});
+
+/** A loan officer checks the evidence against the document. Whoever captured it can't check it. */
+farmRoutes.post("/:id/land/check", requireRole("officer"), async (c) => {
+  const b = await body(c, LandCheckSchema);
+  const farm = await getFarm(c.req.param("id"));
+  await checkLand(farm.id, b.outcome, b.note, c.get("user").id);
+  return c.json({ farm: await farmDto(await getFarm(farm.id)), history: await landHistory(farm.id) });
 });

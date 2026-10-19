@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import { api } from "../../lib/api";
 import { ago, ha, naira, nairaShort, STATUS_FILL, words } from "../../lib/format";
-import type { Alert, BookLens, Dealer, EventRow, GenderGroup, MapFeature, ReturningFarmer } from "../../lib/types";
+import type { Alert, BookLens, Dealer, EventRow, GenderGroup, MapFeature, ReturningFarmer, Summary } from "../../lib/types";
 import { Pill } from "../../components/chrome";
 import { MapView, type MapShape } from "../../components/MapView";
 import { PageHead, useSummary } from "./Layout";
@@ -77,6 +77,38 @@ function WhoWeLendTo({ lens }: { lens: BookLens }) {
   );
 }
 
+const NEED: Record<string, string> = { collective: "join a collective", verification: "collective to be verified", land: "land evidence to check" };
+
+/** Farmers borrow through collectives: how much of the book is set up to. */
+function GroupLending({ s }: { s: Summary }) {
+  const c = s.collectives;
+  return (
+    <section className="ruled cols-4">
+      <Link to="/console/collectives" className="kpi block">
+        <span className="v num">
+          {c.verified}
+          <small>/ {c.total}</small>
+        </span>
+        <span className="label k">Collectives verified: farmers borrow through them, never alone →</span>
+      </Link>
+      <div className="kpi">
+        <span className="v num" style={c.inArrears ? { color: "var(--stress)" } : undefined}>
+          {c.inArrears}
+        </span>
+        <span className="label k">{c.inArrears ? "Collectives with a member in arrears: their next loans wait" : "Collectives with a member in arrears"}</span>
+      </div>
+      <div className="kpi accent">
+        <span className="v num">{s.landWaiting}</span>
+        <span className="label k">Land evidence waiting for an officer's check</span>
+      </div>
+      <Link to="/console/farmers" className="kpi fogbg">
+        <span className="v num">{c.farmersWithout}</span>
+        <span className="label k">Farmers not yet in a collective: they can't apply until they join one →</span>
+      </Link>
+    </section>
+  );
+}
+
 /** Farmers whose last loan has closed: next season's book, with the limit each has earned. */
 function ReturningFarmers() {
   const { data: rows = [] } = useQuery({ queryKey: ["returning"], queryFn: () => api<ReturningFarmer[]>("/portfolio/returning") });
@@ -95,8 +127,13 @@ function ReturningFarmers() {
               <span style={{ fontWeight: 500 }}>{r.name}</span>
               <span className="muted" style={{ fontSize: 13 }}>
                 {r.lastLoan.seasonYear} {words(r.lastLoan.crop).toLowerCase()} loan {r.lastLoan.state === "REPAID" ? (r.lastLoan.onTime ? "repaid on time" : "repaid late") : "overdue"}
-                {r.lastLoan.repaidOn ? ` · ${r.lastLoan.repaidOn}` : ""} · {ha(r.areaHa)}
+                {r.lastLoan.repaidOn ? ` · ${r.lastLoan.repaidOn}` : ""} · {ha(r.areaHa)} · {r.collective?.name ?? "no collective"}
               </span>
+              {r.status !== "OWES" && r.needs.length > 0 && (
+                <span className="label" style={{ color: "var(--stress)" }}>
+                  Before the next loan: {r.needs.map((n) => NEED[n]).join(" · ")}
+                </span>
+              )}
             </span>
             <span className="row gap-8">
               <span className="mono num">{r.status === "OWES" ? "—" : `${r.nextSeason}: up to ${nairaShort(r.nextLimit)}`}</span>
@@ -237,6 +274,7 @@ export function Overview() {
         </div>
       </section>
 
+      {s && <GroupLending s={s} />}
       {s && <WhoWeLendTo lens={s.lens} />}
       <ReturningFarmers />
 

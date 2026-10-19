@@ -214,7 +214,7 @@ export function Explore() {
                 <p className="muted">None.</p>
               )}
               <p className="faint" style={{ fontSize: 12, marginTop: "auto" }}>
-                Scored for a typical applicant (BVN verified, trained, cooperative member, first loan). Confidence: {words(result.score.confidence)}.
+                Scored for a typical applicant (BVN verified, trained, member of a verified collective, first loan). Confidence: {words(result.score.confidence)}.
               </p>
             </div>
             <div className="pad-lg stack gap-16">

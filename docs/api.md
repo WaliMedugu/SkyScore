@@ -88,21 +88,36 @@ Paths are relative to `/api/v1`.
 | POST | `/me/password-changed` | Clear the must-change-password flag after a password change |
 | GET | `/policy` | The live credit policy |
 
+### Collectives (agent, officer)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/collectives` | Collectives with members, open loans, what they owe, members in arrears and land evidence waiting |
+| POST | `/collectives` | Register a collective (`name`, `kind`, `state`, optional registration details, executives, bank account and harvest buyer). Starts `PENDING` |
+| GET | `/collectives/{id}` | Registration, executives, book (`exposure`, `arrears`, on-time record, limit), members and history |
+| PATCH | `/collectives/{id}` | Update details. Changing the name, kind or registration details of a verified collective returns it to `PENDING` |
+| POST | `/collectives/{id}/verify` | Officer: verify the registration, or reinstate a suspended collective (`note`). Not by whoever registered it |
+| POST | `/collectives/{id}/suspend` | Officer: suspend, with the reason (`note`) |
+
 ### Farmers and fields (agent, officer)
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/farmers` | List or search farmers. Query: `q`, `limit`, `offset` |
-| POST | `/farmers` | Register a farmer. Requires `consent: true`. A BVN given here is checked when BVN checks are configured |
+| GET | `/farmers` | List or search farmers. Query: `q` (name, phone, hub, collective), `collectiveId` (or `none`), `limit`, `offset` |
+| POST | `/farmers` | Register a farmer. Requires `consent: true`; `collectiveId` and `memberRole` put them in their collective. A BVN given here is checked when BVN checks are configured |
+| POST | `/farmers/{id}/collective` | Put the farmer in a collective, change their role, or take them out (`collectiveId`, `role`) |
 | GET | `/farmers/{id}` | Farmer with fields, applications, loans and recent SMS |
 | POST | `/farmers/{id}/verify-bvn` | Check the farmer's BVN against their name (`bvn`) |
 | POST | `/farmers/{id}/ussd-pin` | Set the farmer's four-digit USSD PIN (`pin`) |
 | POST | `/farmers/{id}/sms` | Switch SMS on or off for the farmer (`on`) |
 | GET | `/farms` | List fields. Query: `farmerId`, `limit` |
-| POST | `/farms` | Register a field (`farmerId`, `polygon`, `crop`, optional `name`, `plantingMonth`, `tenure`, `place`, `state`, `mapMethod`). Refuses a boundary that overlaps a registered field |
+| POST | `/farms` | Register a field (`farmerId`, `polygon`, `crop`, optional `name`, `plantingMonth`, `tenure`, `place`, `state`, `mapMethod`). Refuses a boundary that takes in more than 10% of a registered field |
 | GET | `/farms/{id}` | Field detail |
 | GET | `/farms/{id}/analysis` | The field's satellite history, scored for its farmer. Query: `asOf` |
 | POST | `/farms/{id}/analyse` | Run the analysis again. Query: `fresh=1` to read the archives again |
+| GET | `/farms/{id}/land` | The field's land evidence, newest first |
+| POST | `/farms/{id}/land` | Record land evidence (`tenure`, `issuedBy`, `holderName`, `attestedBy`, `boundaryWitness`, and `documentRef`, `issuedOn`, `validUntil`, `holderRelation`, `holderConsent` as needed) |
+| POST | `/farms/{id}/land/check` | Officer: `VERIFIED` or `REJECTED` with a `note`. Not by whoever recorded it |
 
 ### Applications and loans
 

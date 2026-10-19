@@ -142,7 +142,7 @@ export function computeScore({ seasons, landCover, farmer, policy }: ScoreInput)
   const farmerBits = [
     farmer.bvnVerified ? "BVN verified" : "BVN not verified",
     farmer.trained ? "completed agribusiness training" : "no training record",
-    farmer.priorOnTimeLoans > 0 ? `${farmer.priorOnTimeLoans} loan(s) repaid on time` : farmer.cooperative ? "cooperative member" : "no cooperative or loan history",
+    farmer.priorOnTimeLoans > 0 ? `${farmer.priorOnTimeLoans} loan(s) repaid on time` : farmer.cooperative ? "member of a verified collective" : "collective not verified yet and no loan history",
   ];
   if (!farmer.bvnVerified) concerns.push("Farmer's BVN is not verified yet.");
 

@@ -6,6 +6,8 @@ Developed by Team Tensor Labs for InnovateX 2026, Track A: Credit Solutions for 
 
 ## Features
 
+- **Borrowing through collectives.** Farmers don't borrow alone. A registered cooperative, farmers' association or aggregator company, verified by a loan officer from its certificate, applies for its members and is the borrower of record. One member's arrears hold back every member's next loan until the collective clears them, and the collective can pay on a member's behalf.
+- **Proof of the land.** Each field carries its land document (from a Certificate of Occupancy to a village head's allocation or a lease), the collective's attestation and a boundary witness, checked by a loan officer before any loan opens. A boundary that takes in someone else's registered field is refused and flagged.
 - **Field verification.** Every usable Sentinel-2 photo and Sentinel-1 radar pass of a field since 2018 is read, and each rainy season is classified as cultivated, uncertain or not cultivated.
 - **Credit scoring.** A score from 0 to 100 built from six weighted factors, with a risk band (A to E), a recommendation and a written reason for each factor.
 - **Ghost-farm detection.** Land with no farming history is capped at a score of 15 and declined.
@@ -13,7 +15,7 @@ Developed by Team Tensor Labs for InnovateX 2026, Track A: Credit Solutions for 
 - **Input financing.** Offers are sized from the crop's input package, the field area and the risk band, and capped by a limit that rises with each loan repaid on time.
 - **Real farming patterns.** The crop is chosen each season, so fields can be rotated, and a cereal can carry a legume between its rows (maize with cowpea, sorghum with groundnut). The loan adds the legume's seed, and the harvest value counts both crops.
 - **Harvest-time prices.** The harvest is valued at the price in the month the farmer sells to repay, from a monthly price index per crop, not at the yearly average. Repayment may take at most half of that value, so offers shrink when prices fall.
-- **Vouchers instead of cash.** Inputs are released in two tranches as single-use vouchers redeemed at registered agro-dealers. The second tranche is released only after the satellites confirm that the crop has emerged.
+- **Vouchers instead of cash.** No cash reaches the farmer or the collective. Inputs are released in two tranches as single-use vouchers redeemed at registered agro-dealers, whom the bank pays. The second tranche is released only after the satellites confirm that the crop has emerged.
 - **Bank settlement.** Each redemption becomes a payment instruction to the dealer's bank account. Bank staff settle instructions with the bank's transaction reference, singly or from a CSV export.
 - **Daily monitoring.** A scheduled job checks every open loan from space each morning: emergence, crop stress, flooding (with a parametric insurance claim) and harvest, then marks overdue loans and expires uncollected vouchers.
 - **Repayment tracking.** Farmers pay into the bank's collection account quoting their loan reference. Officers record each payment against the bank's reference.
@@ -159,6 +161,7 @@ Building, configuring and installing the app is covered in [docs/field-app.md](d
 | [Lending and monitoring](docs/lending-and-monitoring.md) | Applications, loan states, vouchers, monitoring rules, repayment, USSD, ledger |
 | [Operations](docs/operations.md) | Staff accounts, the daily run, settlement, repayments, SMS and BVN, policy changes |
 | [Product decisions](docs/product-decisions.md) | The questions a bank, regulator or farmer would ask, and what the product does about each |
+| [Policy and regulation](docs/policy-and-regulation.md) | Nigerian agricultural lending rules and recent changes, with sources, and how SkyScore meets them |
 | [API reference](docs/api.md) | Authentication, endpoints, streaming, errors |
 | [Deployment](docs/deployment.md) | Supabase, environment variables, providers, Vercel |
 | [Field app](docs/field-app.md) | Running, configuring, building and installing the mobile app |
@@ -176,7 +179,7 @@ Building, configuring and installing the app is covered in [docs/field-app.md](d
 
 ## Limitations
 
-- Satellites show that a field is farmed, not who farms it. Identity relies on the BVN check, the agent's GPS boundary walk and hub or cooperative membership.
+- Satellites show that a field is farmed, not who farms it. Who farms it rests on the land document, the collective's attestation and the boundary witness, checked by an officer. SkyScore can't yet query state land registries or the National Cooperative Smart Registry; see [docs/policy-and-regulation.md](docs/policy-and-regulation.md#next-steps).
 - Green-up shows vegetation, and a weedy field can look green. The tranche 2 check is backed by the dealer's hand-over record and agent visits.
 - The default thresholds are calibrated on 37 real fields. They should be recalibrated on repayment data once loans have run for a season.
 - SkyScore does not move money itself. It produces payment instructions and records repayments that bank staff confirm against the bank's own systems.

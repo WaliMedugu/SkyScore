@@ -79,7 +79,7 @@ export const fetchBundle: BundleSource = (polygon, opts) => source(polygon, opts
 
 /** Neutral profile used when no farmer is attached: no free points. */
 export const NO_FARMER: FarmerProfile = { bvnVerified: false, trained: false, cooperative: false, priorOnTimeLoans: 0 };
-/** The public explorer scores a field as if a typical applicant brought it: BVN-verified, trained, in a cooperative, first loan. */
+/** The public explorer scores a field as if a typical applicant brought it: BVN-verified, trained, in a verified collective, first loan. */
 export const TYPICAL_FARMER: FarmerProfile = { bvnVerified: true, trained: true, cooperative: true, priorOnTimeLoans: 0 };
 
 export interface StartOptions {

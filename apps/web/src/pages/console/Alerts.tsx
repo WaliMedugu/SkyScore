@@ -86,6 +86,11 @@ export function Alerts() {
                           Confirm form <span className="arrow">→</span>
                         </button>
                       )}
+                      {(a.type === "LAND" || a.type === "LAND_CLAIM") && a.farmerId && (
+                        <button className="btn small" onClick={() => nav(`/console/farmers/${a.farmerId}`)}>
+                          {a.type === "LAND" ? "Check land" : "See the field"} <span className="arrow">→</span>
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

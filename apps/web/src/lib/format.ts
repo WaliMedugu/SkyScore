@@ -55,6 +55,7 @@ export function tone(status: string | null | undefined): string {
     case "ANALYZING":
     case "WAIT":
     case "HELD":
+    case "SUBMITTED":
       return "tone-watch";
     case "STRESS":
     case "GHOST_DECLINED":
@@ -68,6 +69,8 @@ export function tone(status: string | null | undefined): string {
     case "ERROR":
     case "HOLD":
     case "CRITICAL":
+    case "SUSPENDED":
+    case "REJECTED":
       return "tone-stress";
     case "FLOOD":
       return "tone-flood";
@@ -75,6 +78,7 @@ export function tone(status: string | null | undefined): string {
     case "NO_DATA":
     case "NOT_CULTIVATED":
     case "EXPIRED":
+    case "REPLACED":
       return "tone-ghost";
     case "REPAID":
     case "REDEEMED":

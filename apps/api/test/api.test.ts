@@ -1,6 +1,6 @@
 // End-to-end API tests on an in-memory Postgres, with real satellite data for three saved fields.
 import { beforeAll, describe, expect, it } from "vitest";
-import { dealer, fields, lastCode, pg, setToday, staff, tokenFor } from "./harness.ts";
+import { dealer, fields, lastCode, pg, setToday, sms, staff, tokenFor } from "./harness.ts";
 
 type App = { request: (path: string, init?: RequestInit) => Response | Promise<Response>; routes: { method: string; path: string }[] };
 let app: App;
@@ -9,6 +9,10 @@ let officer: Awaited<ReturnType<typeof staff>>;
 let agent: Awaited<ReturnType<typeof staff>>;
 let dealerUser: Awaited<ReturnType<typeof staff>>;
 let dealerId: string;
+/** The verified cooperative the lending tests' farmers belong to. */
+let coopId: string;
+const CHAIR = "Hauwa Ndagi";
+const CHAIR_PHONE = "08061112233";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -36,10 +40,43 @@ function events(text: string): { event: string; data: Json }[] {
     .map((b) => ({ event: /^event: ?(.*)$/m.exec(b)![1], data: JSON.parse(/^data: ?(.*)$/m.exec(b)?.[1] ?? "null") }));
 }
 
+let regNo = 100;
+/** A collective registered by the agent and verified by the officer (maker–checker). */
+async function verifiedCollective(name: string, extra: Record<string, unknown> = {}) {
+  const r = await call(agent.token, "POST", "/api/v1/collectives", {
+    name,
+    kind: "COOPERATIVE",
+    registrar: "Niger State Department of Cooperatives",
+    regNo: `NGS/COOP/${regNo++}`,
+    registeredOn: "2023-03-14",
+    membersDeclared: 42,
+    state: "Niger",
+    lga: "Gbako",
+    chairName: CHAIR,
+    chairPhone: CHAIR_PHONE,
+    secretaryName: "Isah Kolo",
+    secretaryPhone: "08061112234",
+    ...extra,
+  });
+  expect(r.status, r.text).toBe(201);
+  expect(r.data.status).toBe("PENDING");
+  const v = await call(officer.token, "POST", `/api/v1/collectives/${r.data.id}/verify`, { note: "Registration certificate seen at the hub." });
+  expect(v.status, v.text).toBe(200);
+  expect(v.data.status).toBe("VERIFIED");
+  return r.data.id as string;
+}
 async function newFarmer(body: Record<string, unknown>) {
-  const r = await call(agent.token, "POST", "/api/v1/farmers", { consent: true, trained: true, cooperative: "Local growers", ...body });
+  const r = await call(agent.token, "POST", "/api/v1/farmers", { consent: true, trained: true, collectiveId: coopId, ...body });
   expect(r.status, r.text).toBe(201);
   return r.data.farmer;
+}
+/** The village head's allocation letter, attested by the collective's chair. */
+const landBody = (holderName: string) => ({ tenure: "ALLOCATION_LETTER", issuedBy: "Village Head of Lemu", issuedOn: "2019-05-02", holderName, attestedBy: CHAIR, boundaryWitness: "Musa Lemu, neighbour" });
+async function verifiedLand(farmId: string, holderName: string) {
+  const r = await call(agent.token, "POST", `/api/v1/farms/${farmId}/land`, landBody(holderName));
+  expect(r.status, r.text).toBe(201);
+  const v = await call(officer.token, "POST", `/api/v1/farms/${farmId}/land/check`, { outcome: "VERIFIED" });
+  expect(v.status, v.text).toBe(200);
 }
 async function newField(farmerId: string, key: string, crop: string) {
   const r = await call(agent.token, "POST", "/api/v1/farms", { farmerId, polygon: fields[key].polygon, crop, mapMethod: "gps" });
@@ -61,6 +98,7 @@ beforeAll(async () => {
   officer = await staff("officer");
   agent = await staff("agent");
   dealerUser = await staff("dealer", { dealerId });
+  coopId = await verifiedCollective("Gbako Rice Youth Cooperative");
 });
 
 describe("system", () => {
@@ -194,6 +232,31 @@ describe("lending on real fields", () => {
     expect((await call(agent.token, "POST", `/api/v1/applications/${app1.id}/decision`, { action: "decline" })).status).toBe(403);
   });
 
+  it("opens no loan until an officer has checked the land evidence", async () => {
+    expect(app1.collective).toMatchObject({ id: coopId, status: "VERIFIED" });
+    expect(app1.readiness.find((c: Json) => c.key === "collective").ok).toBe(true);
+    expect(app1.readiness.find((c: Json) => c.key === "land").ok).toBe(false);
+    const early = await call(agent.token, "POST", `/api/v1/applications/${app1.id}/otp`);
+    expect(early.status).toBe(409);
+    expect(early.data.error.message).toMatch(/No land evidence/);
+
+    // Only the collective's chair or secretary can vouch for who farms the field.
+    expect((await call(agent.token, "POST", `/api/v1/farms/${bidaField.id}/land`, { ...landBody("Ada Musa"), attestedBy: "A Stranger" })).status).toBe(422);
+    const captured = await call(agent.token, "POST", `/api/v1/farms/${bidaField.id}/land`, landBody("Ada Musa"));
+    expect(captured.status, captured.text).toBe(201);
+    expect(captured.data.farm.land).toMatchObject({ status: "SUBMITTED", tenure: "ALLOCATION_LETTER", attestedBy: CHAIR });
+    const alerts = await call(officer.token, "GET", "/api/v1/alerts?status=OPEN");
+    expect(alerts.data.some((a: Json) => a.type === "LAND" && a.farmId === bidaField.id)).toBe(true);
+
+    expect((await call(agent.token, "POST", `/api/v1/farms/${bidaField.id}/land/check`, { outcome: "VERIFIED" })).status).toBe(403);
+    const checked = await call(officer.token, "POST", `/api/v1/farms/${bidaField.id}/land/check`, { outcome: "VERIFIED" });
+    expect(checked.data.farm.land.status).toBe("VERIFIED");
+    const ready = await call(agent.token, "GET", `/api/v1/applications/${app1.id}`);
+    expect(ready.data.readiness.every((c: Json) => c.ok)).toBe(true);
+    const left = await call(officer.token, "GET", "/api/v1/alerts?status=OPEN");
+    expect(left.data.some((a: Json) => a.type === "LAND" && a.farmId === bidaField.id)).toBe(false);
+  });
+
   it("accepts with the code texted to the farmer and issues vouchers", async () => {
     const otp = await call(agent.token, "POST", `/api/v1/applications/${app1.id}/otp`);
     expect(otp.status, otp.text).toBe(200);
@@ -223,9 +286,13 @@ describe("lending on real fields", () => {
     const { application } = await streamApplication(field.id, 2026);
     expect(application.status).toBe("APPROVED");
     expect((await call(agent.token, "POST", `/api/v1/applications/${application.id}/accept-in-person`, { formRef: "CF-2026-0001" })).status).toBe(403);
+    const blocked = await call(officer.token, "POST", `/api/v1/applications/${application.id}/accept-in-person`, { formRef: "CF-2026-0001" });
+    expect(blocked.status).toBe(409);
+    await verifiedLand(field.id, "Bala Yusuf");
     const r = await call(officer.token, "POST", `/api/v1/applications/${application.id}/accept-in-person`, { formRef: "CF-2026-0001" });
     expect(r.status, r.text).toBe(201);
     expect(r.data.events.some((e: Json) => /signed consent form \(CF-2026-0001\)/.test(e.message))).toBe(true);
+    expect(r.data.collective).toMatchObject({ id: coopId });
   });
 
   let payoutId = "";
@@ -453,9 +520,14 @@ describe("operations", () => {
       "INSERT INTO farms(id, farmer_id, name, polygon, polygon_key, area_ha, lng, lat, crop) SELECT 'farm_sms', $1, name, polygon, polygon_key || '-x', area_ha, lng + 1, lat, crop FROM farms LIMIT 1",
       [kemi.id],
     );
-    await pg.query("INSERT INTO applications(id, farm_id, farmer_id, status, season_year, crop, offer) SELECT 'app_sms', 'farm_sms', $1, 'APPROVED', 2026, crop, offer FROM applications WHERE offer IS NOT NULL LIMIT 1", [
-      kemi.id,
-    ]);
+    await pg.query(
+      "INSERT INTO applications(id, farm_id, farmer_id, collective_id, status, season_year, crop, offer) SELECT 'app_sms', 'farm_sms', $1, $2, 'APPROVED', 2026, crop, offer FROM applications WHERE offer IS NOT NULL LIMIT 1",
+      [kemi.id, coopId],
+    );
+    await pg.query(
+      "INSERT INTO land_records(id, farm_id, tenure, issued_by, holder_name, attested_by, boundary_witness, status) VALUES('land_sms', 'farm_sms', 'FAMILY_LAND', 'The Ade family head', 'Kemi Ade', $1, 'A neighbour', 'VERIFIED')",
+      [CHAIR],
+    );
     useSmsGateway(null);
     try {
       const r = await call(agent.token, "POST", "/api/v1/applications/app_sms/otp");
@@ -487,5 +559,134 @@ describe("public explorer", () => {
     expect(result.score.score).toBeGreaterThan(50);
     expect(Object.keys(result.offers)).toEqual(expect.arrayContaining(["maize", "rice", "sorghum"]));
     expect(result.frames.length).toBeGreaterThan(0);
+  });
+});
+
+describe("collectives and land", () => {
+  it("registers a collective and verifies it with a second pair of eyes", async () => {
+    const base = { kind: "COOPERATIVE", state: "Kaduna", registrar: "Kaduna State Department of Cooperatives", chairName: "Yakubu Danjuma", membersDeclared: 25 };
+    expect((await call(agent.token, "POST", "/api/v1/collectives", { ...base, name: "Too Small Cooperative", regNo: "KDS/COOP/1", membersDeclared: 6 })).status).toBe(422);
+    const r = await call(officer.token, "POST", "/api/v1/collectives", { ...base, name: "Kachia Grains Youth Cooperative", regNo: "KDS/COOP/2" });
+    expect(r.status, r.text).toBe(201);
+    expect((await call(agent.token, "POST", `/api/v1/collectives/${r.data.id}/verify`, {})).status).toBe(403);
+    const own = await call(officer.token, "POST", `/api/v1/collectives/${r.data.id}/verify`, {});
+    expect(own.status).toBe(409);
+    expect(own.data.error.message).toMatch(/Someone else/);
+    const second = await staff("officer");
+    const v = await call(second.token, "POST", `/api/v1/collectives/${r.data.id}/verify`, { note: "Certificate checked." });
+    expect(v.data).toMatchObject({ status: "VERIFIED", regNo: "KDS/COOP/2" });
+    expect((await call(agent.token, "POST", "/api/v1/collectives", { ...base, name: "Copycat Cooperative", regNo: "kds/coop/2" })).status).toBe(409);
+
+    const bare = await call(agent.token, "POST", "/api/v1/collectives", { name: "Zaria Maize Growers", kind: "ASSOCIATION", state: "Kaduna" });
+    const missing = await call(officer.token, "POST", `/api/v1/collectives/${bare.data.id}/verify`, {});
+    expect(missing.status).toBe(422);
+    expect(missing.data.error.message).toMatch(/registration number/);
+
+    // A verified collective whose registration details change is checked again.
+    const edited = await call(agent.token, "PATCH", `/api/v1/collectives/${r.data.id}`, { regNo: "KDS/COOP/22" });
+    expect(edited.data.status).toBe("PENDING");
+    const list = await call(agent.token, "GET", "/api/v1/collectives");
+    expect(list.data.find((c: Json) => c.id === coopId)).toMatchObject({ status: "VERIFIED", members: 5 });
+  });
+
+  it("takes applications only through a collective", async () => {
+    const musa = (await call(agent.token, "GET", "/api/v1/farmers?q=Musa Garba")).data.items[0];
+    const field = (await call(agent.token, "GET", `/api/v1/farms?farmerId=${musa.id}`)).data[0];
+    const out = await call(agent.token, "POST", `/api/v1/farmers/${musa.id}/collective`, { collectiveId: null });
+    expect(out.data.farmer.collective).toBeNull();
+    const alone = await call(agent.token, "POST", "/api/v1/applications", { farmId: field.id, seasonYear: 2027 });
+    expect(alone.status).toBe(409);
+    expect(alone.data.error.message).toMatch(/isn't in a collective/);
+    const back = await call(agent.token, "POST", `/api/v1/farmers/${musa.id}/collective`, { collectiveId: coopId, role: "MEMBER" });
+    expect(back.data.farmer.collective).toMatchObject({ id: coopId, status: "VERIFIED" });
+  });
+
+  it("refuses a boundary that takes in another farmer's field and flags the claim", async () => {
+    const bala = (await call(agent.token, "GET", "/api/v1/farmers?q=Bala")).data.items[0];
+    const balaField = (await call(agent.token, "GET", `/api/v1/farms?farmerId=${bala.id}`)).data[0];
+    const ring = fields["showcase-kachia"].polygon.coordinates[0] as [number, number][];
+    const xs = ring.map((p) => p[0]);
+    const shift = (Math.max(...xs) - Math.min(...xs)) * 0.3;
+    const moved = { type: "Polygon", coordinates: [ring.map(([x, y]) => [x + shift, y])] };
+    const grabber = await newFarmer({ firstName: "Sani", lastName: "Bawa", phone: "08033445573" });
+    const r = await call(agent.token, "POST", "/api/v1/farms", { farmerId: grabber.id, polygon: moved, crop: "maize", mapMethod: "gps" });
+    expect(r.status).toBe(409);
+    expect(r.data.error.message).toMatch(/registered to Bala Yusuf/);
+    const alerts = await call(officer.token, "GET", "/api/v1/alerts?status=OPEN");
+    expect(alerts.data.some((a: Json) => a.type === "LAND_CLAIM" && a.farmId === balaField.id)).toBe(true);
+  });
+
+  it("checks who may farm the land, and lets nobody check their own capture", async () => {
+    const musa = (await call(agent.token, "GET", "/api/v1/farmers?q=Musa Garba")).data.items[0];
+    const field = (await call(agent.token, "GET", `/api/v1/farms?farmerId=${musa.id}`)).data[0];
+    const path = `/api/v1/farms/${field.id}/land`;
+    // A field in someone else's name needs that person's written consent.
+    const husband = { ...landBody("Garba Musa"), tenure: "FAMILY_LAND", issuedBy: "The Garba family head" };
+    expect((await call(agent.token, "POST", path, husband)).status).toBe(422);
+    expect((await call(agent.token, "POST", path, { ...husband, holderRelation: "father" })).status).toBe(422);
+    expect((await call(agent.token, "POST", path, { ...husband, holderRelation: "father", holderConsent: true })).status).toBe(201);
+    // Certificates carry a number; leases carry an end date that hasn't passed.
+    expect((await call(agent.token, "POST", path, { ...landBody("Musa Garba"), tenure: "CERTIFICATE_OF_OCCUPANCY", issuedBy: "Niger State Government" })).status).toBe(422);
+    expect((await call(agent.token, "POST", path, { ...landBody("Musa Garba"), tenure: "LEASE", issuedBy: "Alhaji Bawa, landlord" })).status).toBe(422);
+    expect((await call(agent.token, "POST", path, { ...landBody("Musa Garba"), tenure: "LEASE", issuedBy: "Alhaji Bawa, landlord", validUntil: "2020-01-01" })).status).toBe(422);
+    // An executive can't vouch for their own field.
+    await call(agent.token, "PATCH", `/api/v1/collectives/${coopId}`, { secretaryName: "Musa Garba" });
+    const selfAttested = await call(agent.token, "POST", path, { ...landBody("Musa Garba"), attestedBy: "Musa Garba" });
+    expect(selfAttested.status).toBe(422);
+    expect(selfAttested.data.error.message).toMatch(/can't attest their own field/);
+    const restored = await call(agent.token, "PATCH", `/api/v1/collectives/${coopId}`, { secretaryName: "Isah Kolo" });
+    expect(restored.data.status).toBe("VERIFIED");
+
+    // An officer who captures evidence can't verify it; rejection needs a reason.
+    const officerCapture = await call(officer.token, "POST", path, { ...landBody("Musa Garba"), tenure: "CUSTOMARY_RIGHT", documentRef: "NGS/CRO/2211", issuedBy: "Gbako Local Government" });
+    expect(officerCapture.status, officerCapture.text).toBe(201);
+    const self = await call(officer.token, "POST", `${path}/check`, { outcome: "VERIFIED" });
+    expect(self.status).toBe(409);
+    const second = await staff("officer");
+    expect((await call(second.token, "POST", `${path}/check`, { outcome: "REJECTED" })).status).toBe(422);
+    const rejected = await call(second.token, "POST", `${path}/check`, { outcome: "REJECTED", note: "The right of occupancy names a different plot." });
+    expect(rejected.data.farm.land).toMatchObject({ status: "REJECTED", note: "The right of occupancy names a different plot." });
+    const history = await call(agent.token, "GET", path);
+    expect(history.data.map((h: Json) => h.status)).toEqual(["REJECTED", "REPLACED"]);
+  });
+
+  it("holds every member back while one is in arrears, until the collective pays", async () => {
+    const ada = (await call(agent.token, "GET", "/api/v1/farmers?q=Ada Musa")).data.items[0];
+    const loans = (await call(agent.token, "GET", `/api/v1/loans?farmerId=${ada.id}`)).data;
+    const open = loans.find((l: Json) => l.seasonYear === 2027);
+    const t1 = open.vouchers.find((v: Json) => v.tranche === 1).code;
+    expect((await call(dealerUser.token, "POST", `/api/v1/vouchers/${t1}/redeem`, {})).status).toBe(200);
+    // Moving collective isn't possible with a loan open through this one.
+    const other = await verifiedCollective("Lemu Women Farmers Cooperative");
+    expect((await call(agent.token, "POST", `/api/v1/farmers/${ada.id}/collective`, { collectiveId: other })).status).toBe(409);
+
+    // A month past the due date, the daily run finds Ada overdue and tells the collective's chair.
+    const after = new Date(new Date(`${open.dueDate}T00:00:00Z`).getTime() + 30 * 86_400_000).toISOString().slice(0, 10);
+    setToday(after);
+    const cron = await call("test-cron-secret", "GET", "/api/v1/cron/daily");
+    expect(cron.data.defaulted).toBeGreaterThanOrEqual(1);
+    expect((await call(agent.token, "GET", `/api/v1/loans/${open.id}`)).data.state).toBe("DEFAULTED");
+    expect(sms.some((m) => m.to === CHAIR_PHONE && /Ada Musa's SkyScore loan is overdue/.test(m.body))).toBe(true);
+
+    const musa = (await call(agent.token, "GET", "/api/v1/farmers?q=Musa Garba")).data.items[0];
+    const field = (await call(agent.token, "GET", `/api/v1/farms?farmerId=${musa.id}`)).data[0];
+    const held = await call(agent.token, "POST", "/api/v1/applications", { farmId: field.id });
+    expect(held.status).toBe(409);
+    expect(held.data.error.message).toMatch(/1 member of Gbako Rice Youth Cooperative owes/);
+    const book = await call(agent.token, "GET", `/api/v1/collectives/${coopId}`);
+    expect(book.data.book.arrears.map((a: Json) => a.name)).toEqual(["Ada Musa"]);
+
+    // The collective pays Ada's arrears from its own account.
+    const owed = (await call(agent.token, "GET", `/api/v1/loans/${open.id}`)).data.outstanding;
+    const paid = await call(officer.token, "POST", `/api/v1/loans/${open.id}/repayments`, { amount: owed, channel: "COLLECTIVE", bankReference: "COOP-FT-0001" });
+    expect(paid.status, paid.text).toBe(201);
+    expect(paid.data).toMatchObject({ outstanding: 0, state: "REPAID" });
+    expect(paid.data.loan.journal.some((j: Json) => j.kind === "REPAYMENT" && j.postings.some((p: Json) => p.account === `deposit:collective:${coopId}`))).toBe(true);
+    // Covering a member's arrears doesn't count as the member repaying on time.
+    expect((await call(agent.token, "GET", `/api/v1/farmers/${ada.id}`)).data.priorOnTimeLoans).toBe(1);
+    expect((await call(agent.token, "GET", `/api/v1/collectives/${coopId}`)).data.book.arrears).toHaveLength(0);
+    const again = await call(agent.token, "POST", "/api/v1/applications/stream", { farmId: field.id });
+    expect(again.status, again.text).toBe(200);
+    expect(events(again.text).some((e) => e.event === "application")).toBe(true);
   });
 });

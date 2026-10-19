@@ -27,7 +27,9 @@ beforeAll(async () => {
 
 describe("serverless mode", () => {
   it("scores an application within the request that creates it", async () => {
-    const f = await req("POST", "/api/v1/farmers", { firstName: "Ada", lastName: "Musa", phone: "08033445566", consent: true });
+    const coop = await req("POST", "/api/v1/collectives", { name: "Bida Rice Farmers Cooperative", kind: "COOPERATIVE", state: "Niger" });
+    expect(coop.status).toBe(201);
+    const f = await req("POST", "/api/v1/farmers", { firstName: "Ada", lastName: "Musa", phone: "08033445566", consent: true, collectiveId: coop.data.id });
     expect(f.status).toBe(201);
     const farm = await req("POST", "/api/v1/farms", { farmerId: f.data.farmer.id, polygon: fields["showcase-bida"].polygon, crop: "rice" });
     expect(farm.status).toBe(201);

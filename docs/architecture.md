@@ -31,10 +31,10 @@ SkyScore is a TypeScript monorepo with a Flutter mobile client. A Node.js API se
 
 ## Request flow
 
-1. A field agent registers a farmer, with consent for the BVN check and data use, and maps the field boundary by walking it with GPS or by tapping its corners on satellite imagery.
-2. Creating an application starts an analysis. The satellite client collects the field's optical, radar, land-cover and rainfall data; the engine classifies each season, then computes the score and the offer. The agent's app follows the analysis live over one streamed request.
+1. A field agent registers a farmer into their collective (a cooperative, farmers' association or aggregator company, verified by a loan officer from its certificate), with consent for the BVN check and data use, and maps the field boundary by walking it with GPS or by tapping its corners on satellite imagery. The boundary is measured against every registered field nearby. The agent records the field's land evidence, which an officer checks.
+2. The collective applies for its member. Creating an application starts an analysis. The satellite client collects the field's optical, radar, land-cover and rainfall data; the engine classifies each season, then computes the score and the offer. The agent's app follows the analysis live over one streamed request.
 3. The application is approved, declined or sent to a loan officer for review.
-4. The farmer accepts the offer with a one-time code sent by SMS, or by signing a paper consent form that an officer records. The loan opens with a tranche 1 voucher; the tranche 2 voucher is created on hold.
+4. Once the collective is verified and has no members in arrears, and the field's land evidence is checked, the farmer accepts the offer with a one-time code sent by SMS, or by signing a paper consent form that an officer records. The loan opens with a tranche 1 voucher; the tranche 2 voucher is created on hold.
 5. An agro-dealer redeems the voucher by scanning it. The loan is drawn, the ledger records what the bank owes the dealer, and a payment instruction to the dealer's bank account joins the settlement queue.
 6. Bank staff pay the dealer from the bank's own systems and mark the instruction settled with the bank's transaction reference.
 7. Each morning the daily run checks every open loan from space. Confirmed emergence releases tranche 2. Stress, flooding and harvest raise alerts and SMS messages; a flood also files a parametric insurance claim.
@@ -58,11 +58,13 @@ The schema is in `supabase/migrations`. Money is stored as integer naira (`bigin
 | Table | Contents |
 |---|---|
 | `profiles` | Staff accounts: name, role (`officer`, `agent`, `dealer`, `admin`), dealer link, status. The ID is the Supabase Auth user ID |
-| `farmers` | Identity, consent, BVN status (a keyed hash and the last four digits, never the BVN), SMS preference, USSD PIN hash |
+| `collectives` | Cooperatives, farmers' associations and aggregator companies: registration, executives, bank account, status |
+| `farmers` | Identity, consent, BVN status (a keyed hash and the last four digits, never the BVN), collective and role, SMS preference, USSD PIN hash |
 | `farms` | Field boundaries, area, crop and how the boundary was mapped |
+| `land_records` | Each field's land evidence: document, holder and consent, the collective's attestation, boundary witness, who recorded and who checked it |
 | `analyses` | Stored satellite analyses, with every reading in a `bundle` |
-| `applications` | Score, band, offer, assessment, decision and the hashed consent code |
-| `loans` | Terms, state, planting and due dates, payment reference and latest field health |
+| `applications` | The collective that applied, score, band, offer, assessment, decision and the hashed consent code |
+| `loans` | The collective (borrower of record), terms, state, planting and due dates, payment reference and latest field health |
 | `vouchers` | Tranche vouchers and their status |
 | `journal` | Double-entry ledger; each entry's postings balance |
 | `payouts` | Payment instructions for the bank: dealer payments and insurance claims, with the bank reference once settled |

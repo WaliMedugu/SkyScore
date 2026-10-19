@@ -83,7 +83,7 @@ export function Applications() {
                 <tr key={a.id} className="click" onClick={() => nav(`/console/applications/${a.id}`)}>
                   <td>
                     <div style={{ fontWeight: 500 }}>{a.farmer?.name}</div>
-                    <div className="label faint">{a.farmer?.hub ?? "No hub"}</div>
+                    <div className="label faint">{a.collective?.name ?? "No collective"}</div>
                   </td>
                   <td>
                     {a.farm?.cropLabel} · {ha(a.farm?.areaHa)}

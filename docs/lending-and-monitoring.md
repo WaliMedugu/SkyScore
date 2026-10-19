@@ -1,10 +1,42 @@
 # Lending and monitoring
 
-This document covers what happens after a field is scored: the application, the loan, vouchers, settlement, in-season monitoring, repayment and the ledger. The workflow code is in `apps/api/src/lending.ts`; the rules are in `packages/engine/src/loan.ts` and `packages/engine/src/monitor.ts`. Day-to-day procedures for staff are in [operations.md](operations.md).
+This document covers who borrows and what happens after a field is scored: collectives, land evidence, the application, the loan, vouchers, settlement, in-season monitoring, repayment and the ledger. The workflow code is in `apps/api/src/lending.ts`; the rules are in `packages/engine/src/loan.ts` and `packages/engine/src/monitor.ts`. Day-to-day procedures for staff are in [operations.md](operations.md).
+
+## Collectives
+
+Farmers don't borrow alone. A registered **collective** (a cooperative society, a farmers' association or an aggregator company) applies for its members and is the borrower of record on each application and loan (`apps/api/src/collectives.ts`). The rules and programmes behind this are in [policy-and-regulation.md](policy-and-regulation.md).
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Registered in SkyScore. Its members can apply and be scored; no loan opens yet |
+| `VERIFIED` | A loan officer checked its registration certificate. Members' loans can open |
+| `SUSPENDED` | Its members can't apply until an officer reinstates it. Open loans carry on |
+
+- A collective is verified by an officer other than the person who registered it, once its registrar, registration number, chair or secretary and, for a cooperative, its membership (at least `lending.collective.minMembers`, ten by default) are recorded. Changing a verified collective's name, kind or registration details returns it to `PENDING`.
+- A farmer belongs to one collective at a time (`POST /farmers/{id}/collective`) and can't move while a loan through it is open. Moving clears the land attestations the old collective gave.
+- **Joint responsibility.** While any loan of a collective is `DEFAULTED`, none of its members can apply, and no approved loan of theirs opens. The daily run texts the collective's chair and secretary when a member goes overdue. The collective can pay on the member's behalf (repayment channel `COLLECTIVE`); the ledger debits the collective's deposit account, and the payment doesn't raise the member's on-time count.
+- A collective's members may owe at most `lending.collective.maxExposure` (₦50 million by default) across their open loans.
+
+## Land evidence
+
+Each field carries the evidence that its member may farm it (`land_records`), recorded by a field agent (`POST /farms/{id}/land`) and checked by a loan officer who didn't record it (`POST /farms/{id}/land/check`).
+
+| Field | Rule |
+|---|---|
+| `tenure` | Certificate of Occupancy, customary right of occupancy, allocation letter (village or district head), family land letter, lease or rent agreement, or the collective's own land |
+| `documentRef` | Required for a Certificate of Occupancy or a customary right |
+| `validUntil` | Required for a lease, and must be in the future |
+| `holderName` | The name on the document. When it isn't the farmer's, `holderRelation` and `holderConsent` (the holder's written consent) are required |
+| `attestedBy` | The collective's chair or secretary, never the farmer themself |
+| `boundaryWitness` | The neighbour or village head who walked the boundary with the agent |
+
+Recording new evidence replaces the field's earlier record and raises a `LAND` alert for officers. A rejection needs the reason.
+
+**Overlapping boundaries.** A new boundary is measured against every registered field nearby. Sharing more than `lending.maxFieldOverlap` (10% of the smaller field by default) is refused; when the other field is another farmer's, a `LAND_CLAIM` alert is raised on it.
 
 ## Applications
 
-A field agent or loan officer creates an application for a registered field. The application is scored as soon as its analysis finishes; the field app follows the analysis live with `POST /applications/stream`.
+The farmer's collective applies for a registered field: an application is refused when the farmer isn't in a collective, the collective is suspended, the farmer has an overdue loan, or any member of the collective is in arrears. The application is scored as soon as its analysis finishes; the field app follows the analysis live with `POST /applications/stream`.
 
 | Status | Meaning |
 |---|---|
@@ -20,6 +52,18 @@ Loan officers approve or decline applications in review (`POST /applications/{id
 Each application names the season's crop (`crop`, default: the field's last crop), an optional planting month between April and August (rain-fed crops only), and an optional legume companion (`companionCrop`) for maize, sorghum or millet. The season defaults to the next planting of that crop, and may be up to two years ahead. The score is judged on the history available on 1 March of that season, or today if earlier.
 
 A field with a loan that isn't closed, including one whose vouchers haven't been collected yet, can't be financed again until that loan is repaid.
+
+### Before a loan opens
+
+An approved offer becomes a loan only when every check holds. The application shows them as `readiness`, and the consent calls refuse with the reason until they do:
+
+| Check | Holds when |
+|---|---|
+| `collective` | The collective that applied is verified |
+| `standing` | None of its members is in arrears |
+| `exposure` | With this loan, its members owe no more than the collective limit |
+| `land` | The field's land evidence is verified |
+| `lease` | A lease runs past the loan's due date |
 
 ### Consent and acceptance
 
@@ -107,11 +151,11 @@ Business dates (voucher expiry, due dates, overdue checks, monitoring) follow th
 
 ## Returning farmers
 
-When a loan closes, the farmer appears on the console's "Ready for next season" list (`GET /portfolio/returning`) with the season they can apply for and the limit they have earned: one step up the graduation ladder for each loan repaid on time. A farmer whose loan went overdue is listed as owing and must repay first. Applying again reads the field's satellite record again, so each season adds to the farmer's history.
+When a loan closes, the farmer appears on the console's "Ready for next season" list (`GET /portfolio/returning`) with the season they can apply for and the limit they have earned: one step up the graduation ladder for each loan repaid on time. A farmer whose loan went overdue is listed as owing and must repay first. The list also says what must be in place before the next loan opens: a collective, its verification, or the field's land evidence. Applying again reads the field's satellite record again, so each season adds to the farmer's history.
 
 ## Repayment
 
-Each loan has a payment reference of the form `SKR-XXXX-XXXX`. Farmers pay into the bank's collection account (`COLLECTION_ACCOUNT_NO`), at a branch, by transfer or through an agent, quoting that reference. USSD option 2 and the harvest and overdue messages tell the farmer the account and the reference.
+Each loan has a payment reference of the form `SKR-XXXX-XXXX`. Farmers pay into the bank's collection account (`COLLECTION_ACCOUNT_NO`), at a branch, by transfer or through an agent, quoting that reference. A collective can also pay for a member, from its own account. USSD option 2 and the harvest and overdue messages tell the farmer the account and the reference.
 
 An officer records each payment against the bank's transaction or receipt reference (`POST /loans/{id}/repayments`). A bank reference can be recorded only once, so the same payment cannot be counted twice. Partial payments are accepted, and the farmer receives an SMS receipt. When the balance reaches zero the loan moves to `REPAID`; if it is repaid by the due date, the farmer's limit rises on the graduation ladder (see [credit-model.md](credit-model.md)).
 

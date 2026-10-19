@@ -8,6 +8,7 @@
 | [Lending and monitoring](lending-and-monitoring.md) | Applications, consent, loan states, vouchers, settlement, monitoring rules, repayment, USSD and the ledger |
 | [Operations](operations.md) | Staff accounts, the daily run, alerts, consent forms, settlement, repayments, next season, SMS, BVN checks and policy changes |
 | [Product decisions](product-decisions.md) | The questions a bank, regulator or farmer would ask, and what the product does about each |
+| [Policy and regulation](policy-and-regulation.md) | Nigerian agricultural lending rules and recent changes, with sources: group lending, land tenure and where the money goes |
 | [API reference](api.md) | Conventions, authentication, every endpoint, streaming, the USSD callback and the daily run |
 | [Deployment](deployment.md) | Supabase, the local server, environment variables, providers and Vercel |
 | [Field app](field-app.md) | Running, configuring, building and installing the Flutter app |

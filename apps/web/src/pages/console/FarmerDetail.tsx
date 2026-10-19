@@ -3,9 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, errorText, post } from "../../lib/api";
 import { date, ha, naira, time } from "../../lib/format";
-import type { Application, Farm, Farmer, Loan, Meta, Sms } from "../../lib/types";
+import type { Application, CollectiveRow, Farm, Farmer, Loan, Meta, Sms } from "../../lib/types";
 import { Loading, Modal, Pill, useToast } from "../../components/chrome";
 import { MapView } from "../../components/MapView";
+import { STATUS_LABEL } from "./Collectives";
+import { LandPanel } from "./LandEvidence";
 import { PageHead } from "./Layout";
 
 /**
@@ -16,12 +18,14 @@ function NewApplication({
   farm,
   crops,
   again,
+  collective,
   onCreated,
   onError,
 }: {
   farm: Farm;
   crops: Meta["crops"];
   again: boolean;
+  collective: Farmer["collective"];
   onCreated: (applicationId: string) => void;
   onError: (e: unknown) => void;
 }) {
@@ -29,6 +33,7 @@ function NewApplication({
   const [companion, setCompanion] = useState("");
   const [busy, setBusy] = useState(false);
   const companions = crops.find((c) => c.key === crop)?.companions ?? [];
+  if (!collective) return <span className="faint">Add the farmer to their collective to apply.</span>;
   return (
     <span className="row gap-8 wrap">
       <select className="input" style={{ width: "auto", padding: "4px 8px" }} value={crop} aria-label="This season's crop" onChange={(e) => (setCrop(e.target.value), setCompanion(""))}>
@@ -65,6 +70,7 @@ function NewApplication({
       >
         {again ? "Apply for next season" : "Apply for inputs"} <span className="arrow">→</span>
       </button>
+      <span className="label faint">through {collective.name}</span>
     </span>
   );
 }
@@ -86,7 +92,23 @@ export function FarmerDetail() {
   const [modal, setModal] = useState<"bvn" | "pin" | null>(null);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
+  const [membership, setMembership] = useState<{ collectiveId: string; role: string } | null>(null);
+  const { data: collectives } = useQuery({ queryKey: ["collectives"], queryFn: () => api<CollectiveRow[]>("/collectives"), enabled: !!membership });
   if (!f) return <Loading />;
+
+  const saveMembership = async (collectiveId: string | null) => {
+    setBusy(true);
+    try {
+      await post(`/farmers/${f.id}/collective`, { collectiveId, role: membership?.role ?? "MEMBER" });
+      toast(collectiveId ? "Collective updated." : `${f.firstName} is no longer in a collective.`);
+      setMembership(null);
+      await qc.invalidateQueries();
+    } catch (e) {
+      toast(errorText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async () => {
     setBusy(true);
@@ -121,8 +143,18 @@ export function FarmerDetail() {
   return (
     <div>
       <PageHead label={`Farmer · joined ${date(f.createdAt)}`} title={f.name}>
+        {f.collective ? (
+          <Link to={`/console/collectives/${f.collective.id}`}>
+            <Pill status={f.collective.status} label={`${f.collective.name} · ${f.memberRole === "MEMBER" ? "member" : f.memberRole.toLowerCase()}`} />
+          </Link>
+        ) : (
+          <Pill status="DECLINED" label="not in a collective" />
+        )}
         <Pill status={f.bvnVerified ? "VERIFIED" : "PENDING"} label={f.bvnVerified ? `BVN ${f.bvnMasked}` : "BVN not verified"} />
         {!f.smsOk && <Pill status="PENDING" label="SMS off" />}
+        <button className="btn ghost" onClick={() => setMembership({ collectiveId: f.collective?.id ?? "", role: f.memberRole })}>
+          {f.collective ? "Collective" : "Add to a collective"}
+        </button>
         <button className="btn ghost" onClick={switchSms}>
           {f.smsOk ? "Switch SMS off" : "Switch SMS on"}
         </button>
@@ -155,7 +187,8 @@ export function FarmerDetail() {
             {f.phone}
           </span>
           <span className="label k">
-            {f.gender ?? ""} {f.age ? `· ${f.age} years` : ""} · {f.language.toUpperCase()} · {f.hub ?? "no hub"} {f.cooperative ? `· ${f.cooperative}` : ""}
+            {f.gender ?? ""} {f.age ? `· ${f.age} years` : ""} · {f.language.toUpperCase()} · {f.collective ? f.collective.name : "no collective"}
+            {f.hub ? ` · trained at ${f.hub}` : ""}
           </span>
         </div>
       </section>
@@ -174,8 +207,9 @@ export function FarmerDetail() {
                 </span>
               </div>
               <span className="muted" style={{ fontSize: 13 }}>
-                {x.place} · {x.tenure ?? "tenure not given"} · mapped by {x.mapMethod ?? "map"}
+                {x.place} · {x.tenure ? `${x.tenure} land, as the farmer says` : "tenure not given"} · mapped by {x.mapMethod ?? "map"}
               </span>
+              <LandPanel farm={x} farmerName={f.name} collectiveId={f.collective?.id ?? null} onChanged={() => void qc.invalidateQueries()} />
               <div className="row gap-8 wrap">
                 {x.application && (
                   <Link to={`/console/applications/${x.application.id}`}>
@@ -191,6 +225,7 @@ export function FarmerDetail() {
                   <NewApplication
                     farm={x}
                     crops={meta.crops}
+                    collective={f.collective}
                     again={!!x.application}
                     onCreated={(appId) => nav(`/console/applications/${appId}`)}
                     onError={(e) => toast(errorText(e), true)}
@@ -238,6 +273,52 @@ export function FarmerDetail() {
         </div>
       </section>
 
+      {membership && (
+        <Modal title={`${f.firstName}'s collective`} onClose={() => setMembership(null)}>
+          <form
+            className="stack gap-16"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveMembership(membership.collectiveId || null);
+            }}
+          >
+            <p className="muted">
+              Farmers borrow through their cooperative, association or aggregator company. A farmer belongs to one at a time, and can move only when no loan through
+              their current one is open. Moving clears the land attestations their old collective gave.
+            </p>
+            <label className="field">
+              <span className="label">Collective</span>
+              <select className="select" value={membership.collectiveId} onChange={(e) => setMembership({ ...membership, collectiveId: e.target.value })} required>
+                <option value="">Choose</option>
+                {(collectives ?? []).map((c) => (
+                  <option key={c.id} value={c.id} disabled={c.status === "SUSPENDED"}>
+                    {c.name} ({STATUS_LABEL[c.status]})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span className="label">Role</span>
+              <select className="select" value={membership.role} onChange={(e) => setMembership({ ...membership, role: e.target.value })}>
+                <option value="MEMBER">Member</option>
+                <option value="CHAIR">Chair</option>
+                <option value="SECRETARY">Secretary</option>
+                <option value="TREASURER">Treasurer</option>
+              </select>
+            </label>
+            <div className="row gap-8 wrap">
+              <button className="btn lime" disabled={busy || !membership.collectiveId}>
+                Save <span className="arrow">→</span>
+              </button>
+              {f.collective && (
+                <button type="button" className="btn ghost" disabled={busy} onClick={() => void saveMembership(null)}>
+                  Take out of {f.collective.name}
+                </button>
+              )}
+            </div>
+          </form>
+        </Modal>
+      )}
       {modal && (
         <Modal title={modal === "bvn" ? "Verify BVN" : "USSD PIN"} onClose={() => setModal(null)}>
           <form

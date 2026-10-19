@@ -16,6 +16,7 @@ import {
   isBalanced,
   monitorField,
   nextState,
+  overlapHa,
   polygonFrom,
   repayment,
   validateFarmPolygon,
@@ -55,6 +56,23 @@ describe("geo", () => {
     ]);
     expect(validateFarmPolygon(london).problems.join()).toMatch(/outside Nigeria/);
     expect(validateFarmPolygon(FIELD).ok).toBe(true);
+  });
+  it("measures the land two boundaries share", () => {
+    // Two 0.001° squares (~109 m × ~108 m near Zaria).
+    const sq = (x: number, y: number, s = 0.001) => polygonFrom([[x, y], [x + s, y], [x + s, y + s], [x, y + s]]);
+    const a = sq(7.62, 11.05);
+    expect(overlapHa(a, a) / areaHa(a)).toBeCloseTo(1, 2);
+    // Shifted by half its width: half of each field is shared.
+    expect(overlapHa(a, sq(7.6205, 11.05)) / areaHa(a)).toBeCloseTo(0.5, 2);
+    // Neighbours that only share an edge, and fields far apart, share nothing.
+    expect(overlapHa(a, sq(7.621, 11.05))).toBeLessThan(0.001);
+    expect(overlapHa(a, sq(7.7, 11.1))).toBe(0);
+    // An L-shaped field: a square sitting in its notch shares nothing; squares straddling the inner corner
+    // or the end of the bar share three quarters and one quarter of themselves.
+    const ell = polygonFrom([[7.62, 11.05], [7.622, 11.05], [7.622, 11.051], [7.621, 11.051], [7.621, 11.052], [7.62, 11.052]]);
+    expect(overlapHa(ell, sq(7.621, 11.051))).toBeLessThan(0.001);
+    expect(overlapHa(ell, sq(7.6205, 11.0505)) / areaHa(a)).toBeCloseTo(0.75, 2);
+    expect(overlapHa(ell, sq(7.6215, 11.0505)) / areaHa(a)).toBeCloseTo(0.25, 2);
   });
 });
 

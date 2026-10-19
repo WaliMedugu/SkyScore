@@ -18,6 +18,8 @@ const Applications = lazy(() => import("./pages/console/Applications").then((m) 
 const ApplicationDetail = lazy(() => import("./pages/console/ApplicationDetail").then((m) => ({ default: m.ApplicationDetail })));
 const Loans = lazy(() => import("./pages/console/Loans").then((m) => ({ default: m.Loans })));
 const LoanDetail = lazy(() => import("./pages/console/LoanDetail").then((m) => ({ default: m.LoanDetail })));
+const Collectives = lazy(() => import("./pages/console/Collectives").then((m) => ({ default: m.Collectives })));
+const CollectiveDetail = lazy(() => import("./pages/console/CollectiveDetail").then((m) => ({ default: m.CollectiveDetail })));
 const Farmers = lazy(() => import("./pages/console/Farmers").then((m) => ({ default: m.Farmers })));
 const FarmerDetail = lazy(() => import("./pages/console/FarmerDetail").then((m) => ({ default: m.FarmerDetail })));
 const NewFarmer = lazy(() => import("./pages/console/NewFarmer").then((m) => ({ default: m.NewFarmer })));
@@ -54,6 +56,8 @@ createRoot(document.getElementById("root")!).render(
                   <Route path="applications/:id" element={<ApplicationDetail />} />
                   <Route path="loans" element={<Loans />} />
                   <Route path="loans/:id" element={<LoanDetail />} />
+                  <Route path="collectives" element={<Collectives />} />
+                  <Route path="collectives/:id" element={<CollectiveDetail />} />
                   <Route path="farmers" element={<Farmers />} />
                   <Route path="farmers/new" element={<NewFarmer />} />
                   <Route path="farmers/:id" element={<FarmerDetail />} />

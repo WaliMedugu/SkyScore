@@ -8,7 +8,7 @@ import { assess, type CropKey, type SatelliteBundle } from "@skyscore/engine";
 import { TYPICAL_FARMER } from "../analysis.ts";
 import { all, businessDate, closeDb, json } from "../db.ts";
 import { refreshPolicy } from "../policy.ts";
-import { farmerProfile, type FarmerRow } from "../views.ts";
+import { collectivesOf, farmerProfile, type FarmerRow } from "../views.ts";
 
 const { values } = parseArgs({ options: { all: { type: "boolean", default: false } } });
 
@@ -26,10 +26,11 @@ try {
     values.all,
   );
   console.log(`Credit policy v${policy.version}, as of ${asOf}: ${rows.length} fields\n`);
+  const collectives = await collectivesOf(rows.map((r) => r.collective_id));
   const tally: Record<string, number> = {};
   for (const r of rows) {
     const bundle = json<SatelliteBundle>(r.bundle)!;
-    const farmer = r.id ? farmerProfile(r) : TYPICAL_FARMER;
+    const farmer = r.id ? farmerProfile(r, r.collective_id ? collectives.get(r.collective_id) : null) : TYPICAL_FARMER;
     const a = assess({ bundle, farmer, policy, asOf, crop: r.crop ?? undefined });
     const s = a.score;
     tally[s.decision] = (tally[s.decision] ?? 0) + 1;

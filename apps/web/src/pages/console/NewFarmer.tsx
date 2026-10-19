@@ -1,16 +1,16 @@
 // The agent's workflow in the console: register a farmer, map their field, and apply.
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import type { Polygon } from "@skyscore/engine";
 import { areaHa } from "@skyscore/engine";
 import { api, errorText, post } from "../../lib/api";
-import type { Farm, Farmer, Meta } from "../../lib/types";
+import type { CollectiveRow, Farm, Farmer, Meta } from "../../lib/types";
 import { Pill, useToast } from "../../components/chrome";
 import { MapView } from "../../components/MapView";
 import { PageHead } from "./Layout";
 
-const EMPTY = { firstName: "", lastName: "", phone: "", gender: "", birthYear: "", bvn: "", accountNo: "", hub: "", trained: false, cooperative: "", language: "en", consent: false };
+const EMPTY = { firstName: "", lastName: "", phone: "", gender: "", birthYear: "", bvn: "", accountNo: "", hub: "", trained: false, collectiveId: "", memberRole: "MEMBER", language: "en", consent: false };
 
 export function NewFarmer() {
   const nav = useNavigate();
@@ -19,9 +19,10 @@ export function NewFarmer() {
   const { data: meta } = useQuery({ queryKey: ["meta"], queryFn: () => api<Meta>("/meta") });
   const existing = params.get("farmer");
   const { data: known } = useQuery({ queryKey: ["farmer", existing], queryFn: () => api<Farmer>(`/farmers/${existing}`), enabled: !!existing });
+  const { data: collectives } = useQuery({ queryKey: ["collectives"], queryFn: () => api<CollectiveRow[]>("/collectives") });
 
   const [farmer, setFarmer] = useState<Farmer | null>(null);
-  const [form, setForm] = useState(EMPTY);
+  const [form, setForm] = useState({ ...EMPTY, collectiveId: params.get("collective") ?? "" });
   const [polygon, setPolygon] = useState<Polygon | null>(null);
   const [drawing, setDrawing] = useState(false);
   const [crop, setCrop] = useState("maize");
@@ -51,7 +52,8 @@ export function NewFarmer() {
         accountNo: form.accountNo || undefined,
         hub: form.hub.trim() || undefined,
         trained: form.trained,
-        cooperative: form.cooperative.trim() || undefined,
+        collectiveId: form.collectiveId || undefined,
+        memberRole: form.memberRole,
         language: form.language,
         consent: form.consent,
       });
@@ -85,7 +87,7 @@ export function NewFarmer() {
       <PageHead label="New application" title="Register, map, apply." />
       <section className="ruled cols-3">
         {[
-          ["01", "Farmer and consent", !!farmer],
+          ["01", "Farmer, collective, consent", !!farmer],
           ["02", "Map the field", !!polygon],
           ["03", "Score from space", false],
         ].map(([n, t, done]) => (
@@ -134,8 +136,30 @@ export function NewFarmer() {
               <input className="input" value={form.hub} onChange={set("hub")} placeholder="e.g. Zaria Youth Agripreneur Hub" />
             </label>
             <label className="field">
-              <span className="label">Cooperative (optional)</span>
-              <input className="input" value={form.cooperative} onChange={set("cooperative")} />
+              <span className="label">Collective (farmers borrow through one)</span>
+              <select className="select" value={form.collectiveId} onChange={set("collectiveId")} required>
+                <option value="">Choose the farmer's collective</option>
+                {(collectives ?? []).map((c) => (
+                  <option key={c.id} value={c.id} disabled={c.status === "SUSPENDED"}>
+                    {c.name}
+                    {c.status === "PENDING" ? " (awaiting verification)" : c.status === "SUSPENDED" ? " (suspended)" : ""}
+                  </option>
+                ))}
+              </select>
+              {collectives && !collectives.length && (
+                <span className="err">
+                  No collectives yet. <Link to="/console/collectives">Register the farmer's collective first.</Link>
+                </span>
+              )}
+            </label>
+            <label className="field">
+              <span className="label">Role in the collective</span>
+              <select className="select" value={form.memberRole} onChange={set("memberRole")}>
+                <option value="MEMBER">Member</option>
+                <option value="CHAIR">Chair</option>
+                <option value="SECRETARY">Secretary</option>
+                <option value="TREASURER">Treasurer</option>
+              </select>
             </label>
             <label className="field">
               <span className="label">Farmer's bank account (optional)</span>
@@ -162,7 +186,7 @@ export function NewFarmer() {
             </span>
           </label>
           <div>
-            <button className="btn lime" disabled={busy || !form.consent}>
+            <button className="btn lime" disabled={busy || !form.consent || !form.collectiveId}>
               Register farmer <span className="arrow">→</span>
             </button>
           </div>
@@ -173,7 +197,7 @@ export function NewFarmer() {
             <div className="stack gap-4">
               <span className="d-sm">{farmer.name}</span>
               <span className="muted">
-                {farmer.phone} · {farmer.hub ?? "no hub"}
+                {farmer.phone} · {farmer.collective ? farmer.collective.name : "not in a collective yet"}
               </span>
             </div>
             <div className="row gap-8 wrap">
@@ -233,7 +257,8 @@ export function NewFarmer() {
                 Map field and apply <span className="arrow">→</span>
               </button>
               <p className="faint" style={{ fontSize: 12 }}>
-                A field that overlaps one already registered is refused: one field can back only one loan.
+                A boundary that takes in a real share of a registered field is refused: one piece of land backs one farmer's loan. Before any loan opens, record the
+                field's land evidence on the farmer's page for an officer to check.
               </p>
             </div>
           </section>

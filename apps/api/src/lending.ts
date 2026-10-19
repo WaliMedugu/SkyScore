@@ -25,8 +25,9 @@ import {
 } from "@skyscore/engine";
 import { NO_FARMER, analysisDto, bundleOf, fetchBundle, nextSeasonYear, startAnalysis } from "./analysis.ts";
 import { checkPin, hashPin } from "./auth.ts";
+import { assertCanApply, assertReady, getCollective, warnCollective } from "./collectives.ts";
 import { config } from "./config.ts";
-import { all, businessDate, json, logEvent, now, one, run, tx } from "./db.ts";
+import { all, businessDate, json, lagosDate, logEvent, now, one, run, tx } from "./db.ts";
 import { getPolicy } from "./policy.ts";
 import { sendSms, sendSmsNow } from "./providers/sms.ts";
 import { ApiError, conflict, id, naira, notFound } from "./util.ts";
@@ -100,6 +101,8 @@ export interface ApplicationChoice {
 
 export async function createApplication(farmId: string, actorId: string, choice: ApplicationChoice = {}) {
   const farm = await getFarm(farmId);
+  // The farmer's collective applies for them and is the borrower of record.
+  const collective = await assertCanApply(await getFarmer(farm.farmer_id));
   const crops = getPolicy().crops;
   const crop = choice.crop ?? farm.crop;
   if (!crops[crop]) throw new ApiError(422, "Choose one of the crops SkyScore finances.");
@@ -127,10 +130,11 @@ export async function createApplication(farmId: string, actorId: string, choice:
   const appId = id("app");
   await tx(async () => {
     await run(
-      "INSERT INTO applications(id, farm_id, farmer_id, status, season_year, crop, planting_month, companion_crop, created_by, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO applications(id, farm_id, farmer_id, collective_id, status, season_year, crop, planting_month, companion_crop, created_by, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
       appId,
       farmId,
       farm.farmer_id,
+      collective.id,
       "ANALYZING",
       seasonYear,
       crop,
@@ -146,7 +150,7 @@ export async function createApplication(farmId: string, actorId: string, choice:
       "application",
       appId,
       "CREATED",
-      `Application for ${cropWords(crop, companion)} in the ${seasonYear} season created for ${farm.name}; reading the satellite history.`,
+      `${collective.name} applied for ${cropWords(crop, companion)} in the ${seasonYear} season on ${farm.name}; reading the satellite history.`,
       actorId,
     );
   });
@@ -178,8 +182,9 @@ export async function createApplication(farmId: string, actorId: string, choice:
 export async function scoreApplication(appId: string, analysisId: string) {
   const app = await getApplication(appId);
   const farmer = await getFarmer(app.farmer_id);
+  const collective = app.collective_id ? await getCollective(app.collective_id) : null;
   const dto = await analysisDto(analysisId, {
-    farmer: farmerProfile(farmer),
+    farmer: farmerProfile(farmer, collective),
     asOf: decisionDate(app.season_year),
     crop: app.crop,
     companion: app.companion_crop,
@@ -254,6 +259,8 @@ export async function decideApplication(appId: string, action: "approve" | "decl
 export async function sendOtp(appId: string, actorId: string) {
   const app = await getApplication(appId);
   if (app.status !== "APPROVED") throw conflict("Only an approved application can be accepted.");
+  // No code goes out for a loan that couldn't open.
+  await assertReady(app);
   const farmer = await getFarmer(app.farmer_id);
   const offer = json<Offer>(app.offer)!;
   const otp = String(randomInt(100000, 1000000));
@@ -325,6 +332,8 @@ export async function returnConsentForm(appId: string, note: string, actorId: st
 }
 
 async function openLoan(app: ApplicationRow, actorId: string, how: string) {
+  // The collective is verified and in good standing, and the land evidence has been checked.
+  await assertReady(app);
   const offer = json<Offer>(app.offer)!;
   const farmer = await getFarmer(app.farmer_id);
   const farm = await getFarm(app.farm_id);
@@ -342,12 +351,13 @@ export async function createLoan(app: ApplicationRow, offer: Offer, farmer: Farm
   const loanId = id("loan");
   const state: LoanState = nextState("OFFERED", "ACCEPT");
   await run(
-    `INSERT INTO loans(id, application_id, farmer_id, farm_id, state, crop, companion_crop, principal, interest, insurance, total, tranche1, tranche2,
-       season_year, planting_date, due_date, payment_ref, health, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO loans(id, application_id, farmer_id, farm_id, collective_id, state, crop, companion_crop, principal, interest, insurance, total, tranche1, tranche2,
+       season_year, planting_date, due_date, payment_ref, health, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     loanId,
     app.id,
     farmer.id,
     farm.id,
+    app.collective_id ?? null,
     state,
     // The crop of the approved offer, which can differ from the field's crop in another season.
     offer.crop ?? app.crop,
@@ -646,6 +656,7 @@ export async function sweepOverdue(date: string, actorId: string | null) {
         now(),
       );
       await sendSms(farmer.phone, `Your SkyScore loan of ${naira(outstanding)} is overdue. ${payHow(l)} Or talk to your agent about a plan.`, "REMINDER");
+      await warnCollective(l.collective_id, `${farmer.first_name} ${farmer.last_name}`, outstanding);
       await logEvent("loan", l.id, "DEFAULTED", `Overdue: ${naira(outstanding)} owed after ${fmtDate(l.due_date)}.`, actorId);
     });
     n++;
@@ -754,11 +765,16 @@ export async function rescoreApplication(appId: string, actorId: string) {
 
 /* ── Repayment ─────────────────────────────────────────────────────────── */
 
-export type RepaymentChannel = "BRANCH" | "TRANSFER" | "AGENT" | "USSD" | "APP";
+export type RepaymentChannel = "BRANCH" | "TRANSFER" | "AGENT" | "USSD" | "APP" | "COLLECTIVE";
 
-/** Record money the bank has received for a loan, with the bank's reference. */
+/**
+ * Record money the bank has received for a loan, with the bank's reference. `COLLECTIVE` is the member's
+ * collective paying on their behalf, as it does when a member falls behind.
+ */
 export async function recordRepayment(loanId: string, amount: number, channel: RepaymentChannel, bankReference: string, actorId: string | null, at = now()) {
   const loan = await getLoan(loanId);
+  const payer = channel === "COLLECTIVE" ? (loan.collective_id ? await getCollective(loan.collective_id) : null) : null;
+  if (channel === "COLLECTIVE" && !payer) throw new ApiError(422, "This loan wasn't made through a collective, so a collective can't pay it.");
   if (!["ACTIVE", "T2_RELEASED", "T2_HELD", "RESTRUCTURED", "DEFAULTED"].includes(loan.state)) throw conflict(`A loan that is ${loan.state.toLowerCase()} can't take repayments.`);
   const { outstanding } = await moneyOf(loan.id);
   if (!(amount > 0)) throw new ApiError(422, "Enter an amount above zero.");
@@ -768,19 +784,36 @@ export async function recordRepayment(loanId: string, amount: number, channel: R
   if (await one("SELECT 1 FROM repayments WHERE bank_reference = ?", ref)) throw conflict("A repayment with this bank reference is already recorded.");
   const farmer = await getFarmer(loan.farmer_id);
   const left = outstanding - amount;
+  const via = payer ? `from ${payer.name} on ${farmer.first_name}'s behalf` : `via ${channel.toLowerCase()}`;
   await tx(async () => {
-    await run("INSERT INTO repayments(id, loan_id, amount, channel, bank_reference, recorded_by, created_at) VALUES(?,?,?,?,?,?,?)", id("rep"), loan.id, amount, channel, ref, actorId, at);
-    await postJournal(loan.id, repaymentEntry(loan.id, farmer.id, amount, channel), at);
+    await run(
+      "INSERT INTO repayments(id, loan_id, amount, channel, bank_reference, collective_id, recorded_by, created_at) VALUES(?,?,?,?,?,?,?,?)",
+      id("rep"),
+      loan.id,
+      amount,
+      channel,
+      ref,
+      payer?.id ?? null,
+      actorId,
+      at,
+    );
+    await postJournal(loan.id, repaymentEntry(loan.id, farmer.id, amount, channel, payer ? `collective:${payer.id}` : undefined), at);
     if (left <= 0) {
       await run("UPDATE loans SET state = ?, updated_at = ? WHERE id = ?", nextState(loan.state as LoanState, "REPAY_FULL"), at, loan.id);
-      if (at.slice(0, 10) <= loan.due_date) await run("UPDATE farmers SET prior_on_time = prior_on_time + 1 WHERE id = ?", farmer.id);
+      // The farmer's limit rises only for a loan they cleared themselves by the due date, not one their collective covered.
+      if (!payer && lagosDate(at) <= loan.due_date) await run("UPDATE farmers SET prior_on_time = prior_on_time + 1 WHERE id = ?", farmer.id);
       await run("UPDATE alerts SET status = 'RESOLVED' WHERE loan_id = ? AND status = 'OPEN'", loan.id);
-      await sendSms(farmer.phone, `Loan fully repaid. Thank you ${farmer.first_name}! Your next SkyScore limit has gone up.`, "RECEIPT");
-      await logEvent("loan", loan.id, "REPAID", `Fully repaid: ${naira(amount)} via ${channel.toLowerCase()} (ref ${ref}).`, actorId);
+      await sendSms(
+        farmer.phone,
+        payer ? `Your SkyScore loan has been cleared by ${payer.name}. Settle with your collective as agreed.` : `Loan fully repaid. Thank you ${farmer.first_name}! Your next SkyScore limit has gone up.`,
+        "RECEIPT",
+      );
+      await logEvent("loan", loan.id, "REPAID", `Fully repaid: ${naira(amount)} ${via} (ref ${ref}).`, actorId);
     } else {
-      await sendSms(farmer.phone, `Received ${naira(amount)} for your SkyScore loan. Balance ${naira(left)}.`, "RECEIPT");
-      await logEvent("loan", loan.id, "REPAYMENT", `${naira(amount)} received via ${channel.toLowerCase()} (ref ${ref}); ${naira(left)} left.`, actorId);
+      await sendSms(farmer.phone, `Received ${naira(amount)} for your SkyScore loan${payer ? ` from ${payer.name}` : ""}. Balance ${naira(left)}.`, "RECEIPT");
+      await logEvent("loan", loan.id, "REPAYMENT", `${naira(amount)} received ${via} (ref ${ref}); ${naira(left)} left.`, actorId);
     }
+    if (payer) await logEvent("collective", payer.id, "PAID_FOR_MEMBER", `Paid ${naira(amount)} on ${farmer.first_name} ${farmer.last_name}'s loan (ref ${ref}).`, actorId);
   });
   return { paid: amount, outstanding: Math.max(0, left), state: left <= 0 ? "REPAID" : loan.state };
 }

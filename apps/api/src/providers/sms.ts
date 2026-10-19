@@ -4,7 +4,7 @@ import { config } from "../config.ts";
 import { afterCommit, all, now, one, run } from "../db.ts";
 import { ApiError } from "../util.ts";
 
-export type SmsKind = "OTP" | "APPROVED" | "DECLINED" | "VOUCHER" | "REDEEMED" | "TRANCHE" | "ALERT" | "REMINDER" | "RECEIPT" | "INFO";
+export type SmsKind = "OTP" | "APPROVED" | "DECLINED" | "VOUCHER" | "REDEEMED" | "TRANCHE" | "ALERT" | "REMINDER" | "RECEIPT" | "INFO" | "COLLECTIVE";
 
 export interface SmsResult {
   provider: string;
