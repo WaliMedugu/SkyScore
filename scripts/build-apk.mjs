@@ -18,8 +18,11 @@ if (!/^https?:\/\/[A-Za-z0-9.:\-/_]+$/.test(apiUrl)) {
 
 const field = join(ROOT, "apps", "field");
 const args = ["build", "apk", "--release", "--target-platform", "android-arm,android-arm64", `--dart-define=API_URL=${apiUrl}`];
-// flutter is a .bat file on Windows, which only a shell can start.
-const r = spawnSync("flutter", args, { cwd: field, stdio: "inherit", shell: process.platform === "win32" });
+// flutter is a .bat file on Windows, which only a shell can start; the URL was checked above, so the line is safe.
+const r =
+  process.platform === "win32"
+    ? spawnSync(`flutter ${args.join(" ")}`, { cwd: field, stdio: "inherit", shell: true })
+    : spawnSync("flutter", args, { cwd: field, stdio: "inherit" });
 if (r.status !== 0) process.exit(r.status ?? 1);
 
 const from = join(field, "build", "app", "outputs", "flutter-apk", "app-release.apk");
