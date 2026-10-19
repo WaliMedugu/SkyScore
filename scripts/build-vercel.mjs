@@ -1,5 +1,5 @@
 // Build SkyScore for Vercel with the Build Output API (https://vercel.com/docs/build-output-api/v3):
-//   .vercel/output/static/              the website (and the Flutter field app at /field/) on Vercel's CDN
+//   .vercel/output/static/              the website on Vercel's CDN
 //   .vercel/output/functions/api.func/  the whole API as one Node.js function (data lives in Supabase)
 // Vercel runs this as the project's build command (see vercel.json). Locally: node scripts/build-vercel.mjs
 import { execSync } from "node:child_process";
@@ -28,12 +28,7 @@ mkdirSync(FUNC, { recursive: true });
 
 step("Website (Vite)");
 sh("npm run build -w @skyscore/web");
-cpSync(join(ROOT, "apps", "web", "dist"), STATIC, {
-  recursive: true,
-  // Flutter's debug symbol files aren't needed to run the field app.
-  filter: (src) => !src.endsWith(".symbols"),
-});
-if (!existsSync(join(STATIC, "field", "index.html"))) console.warn("  (no Flutter field app in apps/web/public/field — run `npm run build:field` to include it)");
+cpSync(join(ROOT, "apps", "web", "dist"), STATIC, { recursive: true });
 
 step("API function (esbuild → one ES module)");
 await build({
@@ -83,8 +78,7 @@ writeFileSync(
         // Every API path goes to the one function (it restores the original path from __p if needed).
         { src: "^/(api/.*|docs|openapi\\.json)$", dest: "/api?__p=$1" },
         { handle: "filesystem" },
-        // The Flutter field app and the React single-page app each handle their own client-side routes.
-        { src: "^/field(/.*)?$", dest: "/field/index.html" },
+        // The single-page app handles its own client-side routes.
         { src: "^/(.*)$", dest: "/index.html" },
       ],
     },

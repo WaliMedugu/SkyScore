@@ -374,7 +374,6 @@ export function Landing() {
                 ["Loan officer console", "/console"],
                 ["Agro-dealer portal", "/dealer"],
                 ["API reference", "/docs"],
-                ["Field app (Android)", "/skyscore-field.apk"],
               ].map(([label, to]) => (
                 <a key={to} href={to} className="row between label" style={{ background: "transparent", borderBottom: "1px solid rgba(255,255,255,.2)", paddingBottom: 10 }}>
                   {label} <span>→</span>

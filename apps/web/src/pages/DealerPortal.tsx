@@ -28,7 +28,7 @@ function Scanner({ onCode, onClose }: { onCode: (c: string) => void; onClose: ()
     let alive = true;
     const BD = (window as unknown as { BarcodeDetector?: new (o: { formats: string[] }) => Detector }).BarcodeDetector;
     if (!BD) {
-      setErr("This browser can't scan QR codes. Type the code instead, or use the SkyScore field app.");
+      setErr("This browser can't scan QR codes. Type the code instead.");
       return;
     }
     const detector = new BD({ formats: ["qr_code"] });

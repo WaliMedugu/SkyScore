@@ -47,8 +47,7 @@ npm run dev
 | `npm run staff:add -- …` | Create a staff account (see [deployment.md](deployment.md#first-administrator)) |
 | `npm run calibrate` | Re-score every registered field under the live credit policy |
 | `npm run build` | Build the website |
-| `npm run build:field` | Build the field app for the web and copy it into the website |
-| `npm run build:apk -- <server URL>` | Build the Android APK for that server and copy it into the website |
+| `npm run build:apk -- <server URL>` | Build the Android field app for that server |
 | `npm run build:vercel` | Build the Vercel output in `.vercel/output` |
 | `npm run icons` | Regenerate the app icons |
 
@@ -116,7 +115,7 @@ The scripts cache archive responses in `data/cache`, so repeated runs are fast a
 
 ## User interface
 
-The website and the field app share one visual system.
+The website and the field app share one colour palette.
 
 | Token | Value |
 |---|---|
@@ -134,5 +133,4 @@ The website and the field app share one visual system.
 
 - Line endings are normalised to LF (`.gitattributes`); the Vercel build runs on Linux.
 - Do not commit `.env`; it holds the database password and keys. `data/` holds local caches and is ignored.
-- The web build of the field app (`apps/web/public/field`) is committed, because the Vercel build has no Flutter toolchain. Rebuild and commit it when the app changes.
-- The APK (`apps/web/public/skyscore-field.apk`, about 50 MB) is not committed. It is built for one server address with `npm run build:apk -- <URL>` before deploying with the Vercel CLI (`npm run build:vercel`, then `vercel deploy --prebuilt --prod`).
+- The field app is a separate product: it is built on its own (`npm run build:apk -- <URL>`), and nothing from it is copied into the website.

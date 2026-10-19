@@ -2,7 +2,7 @@
 
 ## Overview
 
-SkyScore is a TypeScript monorepo with a Flutter mobile client. A Node.js API serves the REST endpoints, the web application and the web build of the field app. All state lives in one Supabase project: Postgres holds the data and Supabase Auth holds the staff accounts. Satellite data is read on demand from public archives and cached in the database, so every server instance shares it.
+SkyScore is a TypeScript monorepo with a Flutter mobile client. A Node.js API serves the REST endpoints and the website. The field app is a separate Android app that uses the same API. All state lives in one Supabase project: Postgres holds the data and Supabase Auth holds the staff accounts. Satellite data is read on demand from public archives and cached in the database, so every server instance shares it.
 
 ```
  Field app (Flutter)    Website and console (React)    USSD gateway    Vercel Cron
@@ -25,7 +25,7 @@ SkyScore is a TypeScript monorepo with a Flutter mobile client. A Node.js API se
 | `@skyscore/satellite` | `packages/satellite` | Clients for the Microsoft Planetary Computer (STAC search and titiler statistics) and NASA POWER. Builds the data bundle for one field, with retries, a concurrency limit and a pluggable response cache. |
 | `@skyscore/api` | `apps/api` | HTTP server built on Hono: authentication, farmers and fields, analysis jobs, applications, loans, vouchers, settlement, monitoring, USSD, staff administration, portfolio views and the OpenAPI document. Also serves the web build. |
 | `@skyscore/web` | `apps/web` | React 19 single-page application built with Vite: public site, field explorer, loan console and agro-dealer counter. |
-| `skyscore_field` | `apps/field` | Flutter app for field agents and agro-dealers (Android and web). |
+| `skyscore_field` | `apps/field` | Android app for field agents and agro-dealers, built and installed separately from the website. |
 | `@skyscore/scripts` | `scripts` | Command-line field analysis tools, app icons and the Vercel build. |
 | Schema | `supabase/migrations` | SQL migrations for the Supabase database. |
 

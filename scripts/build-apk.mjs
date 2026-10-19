@@ -1,11 +1,11 @@
-// Build the field app's release APK for one SkyScore server and publish it on the website at /skyscore-field.apk.
+// Build the field app's release APK for one SkyScore server.
 //
 //   npm run build:apk -- https://skyscore.example
 //
-// The server address is compiled into the app, which has no server setting, so a published APK needs the
-// deployment's public HTTPS address.
+// The server address is compiled into the app, which has no server setting. The APK stays with the app
+// (apps/field/build/app/outputs/flutter-apk/app-release.apk); it is installed on phones directly.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,7 +25,5 @@ const r =
     : spawnSync("flutter", args, { cwd: field, stdio: "inherit" });
 if (r.status !== 0) process.exit(r.status ?? 1);
 
-const from = join(field, "build", "app", "outputs", "flutter-apk", "app-release.apk");
-const to = join(ROOT, "apps", "web", "public", "skyscore-field.apk");
-copyFileSync(from, to);
-console.log(`APK for ${apiUrl} published at ${to} (${(statSync(to).size / 1e6).toFixed(1)} MB). Run \`npm run build\` to include it in the site.`);
+const apk = join(field, "build", "app", "outputs", "flutter-apk", "app-release.apk");
+console.log(`APK for ${apiUrl}: ${apk} (${(statSync(apk).size / 1e6).toFixed(1)} MB). Install it with \`adb install -r\` or share the file.`);

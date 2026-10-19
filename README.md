@@ -31,7 +31,7 @@ Developed by Team Tensor Labs for InnovateX 2026, Track A: Credit Solutions for 
 | Public website and field explorer | `/`, `/explore` | Public |
 | Loan console | `/console` | Loan officers, field agents, administrators |
 | Agro-dealer counter | `/dealer` | Agro-dealers |
-| Field app (Flutter) | Android APK at `/skyscore-field.apk`, web at `/field/` | Field agents, agro-dealers |
+| Field app (Flutter) | Android app, a separate product (see [docs/field-app.md](docs/field-app.md)) | Field agents, agro-dealers |
 | REST API | `/api/v1`, reference at `/docs` | All clients |
 
 ## Architecture
@@ -99,7 +99,6 @@ The server builds the website and starts on http://localhost:8080. The console o
 | http://localhost:8080/explore | Field explorer: draw any field in Nigeria and read its history |
 | http://localhost:8080/console | Loan console |
 | http://localhost:8080/dealer | Agro-dealer counter |
-| http://localhost:8080/field/ | Field app in the browser |
 | http://localhost:8080/docs | API reference |
 
 ## Configuration
@@ -129,8 +128,7 @@ The full list is in [docs/deployment.md](docs/deployment.md#environment-variable
 | `npm run typecheck` | Type-check every TypeScript workspace |
 | `npm run staff:add` | Create a staff account from the command line |
 | `npm run calibrate` | Re-score every stored field analysis under the live credit policy |
-| `npm run build:field` | Build the field app for the web |
-| `npm run build:apk -- <server URL>` | Build the Android APK for that server and publish it as the website download |
+| `npm run build:apk -- <server URL>` | Build the Android field app for that server |
 | `npm run build:vercel` | Build the Vercel output locally |
 
 The API tests run on an in-process Postgres (PGlite) with the same migrations, so they need neither Supabase nor network access. See [docs/development.md](docs/development.md).

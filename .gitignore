@@ -19,10 +19,6 @@ apps/field/windows/flutter/ephemeral/
 apps/field/linux/flutter/ephemeral/
 apps/field/macos/Flutter/ephemeral/
 
-# Flutter debug symbols (not needed to run the field app)
-apps/web/public/field/**/*.symbols
-# Release APK (about 50 MB): built for one server with `npm run build:apk` and shipped with the deployment
-apps/web/public/skyscore-field.apk
 
 # Vercel build output (node scripts/build-vercel.mjs) and local Vercel CLI state
 .vercel/

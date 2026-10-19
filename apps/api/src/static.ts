@@ -21,12 +21,8 @@ const TYPES: Record<string, string> = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
-  ".otf": "font/otf",
-  // The Flutter field app's renderer; browsers only compile WebAssembly served with this type.
-  ".wasm": "application/wasm",
   ".txt": "text/plain; charset=utf-8",
   ".webmanifest": "application/manifest+json",
-  ".apk": "application/vnd.android.package-archive",
 };
 
 const NOT_BUILT = `<!doctype html><meta charset="utf-8"><title>SkyScore API</title>
@@ -51,15 +47,6 @@ export function serveWeb(c: Context) {
   const target = normalize(join(WEB_DIST, rel));
   // Refuse anything that escapes the web root.
   if (!target.startsWith(root) && target !== normalize(WEB_DIST)) return c.text("Not found", 404);
-  // A folder with its own index.html is a separate app (the Flutter field app at /field/).
-  try {
-    if (statSync(target).isDirectory() && existsSync(join(target, "index.html"))) {
-      if (!rel.endsWith("/")) return c.redirect(`${rel}/`, 301);
-      return c.body(readFileSync(join(target, "index.html"), "utf8"), 200, { "content-type": TYPES[".html"], "cache-control": "no-cache" });
-    }
-  } catch {
-    /* not a folder */
-  }
   const hit = file(target);
   if (hit) {
     const type = TYPES[extname(target).toLowerCase()] ?? "application/octet-stream";

@@ -143,7 +143,7 @@ https://<your-domain>/api/v1/ussd?key=<SKYSCORE_USSD_SECRET>
 
 | Output | Contents |
 |---|---|
-| Static files | The website and the web build of the field app (`/field/`), served from the CDN. Hashed assets are cached for a year. |
+| Static files | The website, served from the CDN. Hashed assets are cached for a year. |
 | `api` function | The API bundled with esbuild into one ES module. Node.js 24, region `lhr1`, 300-second limit, streaming responses. |
 | Cron | `GET /api/v1/cron/daily` every day at 05:00 UTC (06:00 in Nigeria). Vercel sends `CRON_SECRET` as the bearer token. |
 | Routes | `/api/*`, `/docs` and `/openapi.json` go to the function. Other paths are served from the static files, with `index.html` as the fallback for client-side routes. |
@@ -163,14 +163,10 @@ By default, Vercel puts Vercel Authentication in front of preview deployments an
 
 ### Deploying from the command line
 
-Without a Git connection, deploy a local build with the [Vercel CLI](https://vercel.com/docs/cli). This also ships the APK, which is not kept in Git:
+Without a Git connection, deploy a local build with the [Vercel CLI](https://vercel.com/docs/cli):
 
 ```bash
 vercel link --project <project-name>
-```
-
-```bash
-npm run build:apk -- https://<your-domain>
 ```
 
 ```bash

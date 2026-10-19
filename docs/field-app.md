@@ -1,6 +1,6 @@
 # Field app
 
-SkyScore Field is the Flutter app for field agents and agro-dealers. It runs on Android, and in a browser at `/field/` on any SkyScore server. The source is in `apps/field`.
+SkyScore Field is the Android app for field agents and agro-dealers. It is a separate product from the SkyScore website, which has its own console and dealer counter for browsers; both use the same API. The source is in `apps/field`.
 
 ## Features
 
@@ -35,7 +35,7 @@ The app has no settings screen. Its settings are compiled in with `--dart-define
 
 | Name | Default |
 |---|---|
-| `API_URL` | On the web, the site the app was loaded from. On Android, `http://localhost:8080` |
+| `API_URL` | `http://localhost:8080` |
 | `SUPABASE_URL` | The SkyScore project's URL |
 | `SUPABASE_PUBLISHABLE_KEY` | The SkyScore project's publishable key, which is public by design |
 
@@ -75,9 +75,9 @@ From the repository root, with the address of the deployment the app should use:
 npm run build:apk -- https://your-domain.example
 ```
 
-This builds a release APK with 32-bit and 64-bit ARM code, which covers current phones and entry-level devices that run a 32-bit system, and copies it to `apps/web/public/skyscore-field.apk`. The website links to it at `/skyscore-field.apk`. Rebuild it whenever the deployment's address changes.
+This builds a release APK with 32-bit and 64-bit ARM code, which covers current phones and entry-level devices that run a 32-bit system. Rebuild it whenever the server's address changes.
 
-To build without publishing:
+Or directly with Flutter:
 
 ```bash
 cd apps/field
@@ -92,7 +92,7 @@ The APK is written to `build/app/outputs/flutter-apk/app-release.apk`.
 ### Installing
 
 - From a computer: `adb install -r build/app/outputs/flutter-apk/app-release.apk`.
-- From the website: open `/skyscore-field.apk` on the phone, then allow the browser to install apps when Android asks. Google Play Protect may offer to scan the app on first install.
+- By sharing the file: send the APK to the phone, open it, and allow installs from that source when Android asks. Google Play Protect may offer to scan the app on first install.
 
 ### Signing
 
@@ -107,16 +107,6 @@ Release builds are signed with the local debug key, which is enough for direct i
 | Camera | Scanning voucher QR codes |
 
 The manifest allows plain HTTP so the app can reach a server on the local network, which cannot have a public TLS certificate. Hosted deployments use HTTPS.
-
-## Web build
-
-```bash
-npm run build:field
-```
-
-This builds the app for the web with the base path `/field/` and copies it to `apps/web/public/field`, which the website serves. The web build calls the API on the site it was loaded from. Browsers allow the camera and location only on HTTPS or `localhost`, so in the browser these features work on a hosted deployment or through `adb reverse`, but not over a plain `http://` network address.
-
-In Git Bash on Windows, run Flutter's own commands with `MSYS_NO_PATHCONV=1` set, or Git Bash rewrites `/field/` into a Windows path.
 
 ## Code structure
 
