@@ -18,8 +18,15 @@ export interface CropDef {
   maturityDays: number;
   /** Typical smallholder yield, tonnes per hectare. */
   yieldT: number;
-  /** Farm-gate price, naira per tonne. */
+  /** Average farm-gate price over the year, naira per tonne. */
   pricePerT: number;
+  /**
+   * Farm-gate price in each month (January first) as a share of the average: lowest at harvest, when
+   * everyone sells, and highest in the lean season before the next harvest.
+   */
+  priceIndex: number[];
+  /** Crops that can be sown between this one's rows (cereal–legume intercropping). */
+  companions: CropKey[];
   /** Peak NDVI a healthy crop usually reaches. */
   peakNdvi: number;
   /** Weeks from planting to peak greenness. */
@@ -80,6 +87,10 @@ export interface Policy {
     insurancePremium: number;
     graceDays: number;
     voucherValidityDays: number;
+    /** Most of the harvest's value, at the price when farmers sell to repay, that repayment may take. */
+    maxRepaymentShare: number;
+    /** A companion crop is sown at this share of its normal density; the main crop then yields this share of its sole-crop yield. */
+    intercrop: { companionShare: number; mainYieldFactor: number };
   };
   monitor: {
     greenupFromWeek: number;
@@ -98,7 +109,21 @@ export interface Policy {
   crops: Record<CropKey, CropDef>;
 }
 
-/** Sample 2026 input prices for the demo. Ecobank and its dealers set real prices. */
+/**
+ * The usual seasonal price pattern in northern Nigeria's grain and legume markets, as a share of the yearly
+ * average: prices fall when the harvest comes in and climb through the lean season until the next one.
+ * Returns January–December for a crop harvested in `harvestMonth`.
+ */
+export function harvestCycle(harvestMonth: number): number[] {
+  const afterHarvest = [0.78, 0.8, 0.86, 0.93, 0.98, 1.02, 1.07, 1.12, 1.17, 1.22, 1.12, 0.93];
+  return Array.from({ length: 12 }, (_, m) => afterHarvest[(m + 1 - harvestMonth + 12) % 12]);
+}
+
+/**
+ * Reference terms for the 2026 season: input prices from agro-dealer quotes in Kaduna, Niger and the FCT,
+ * farm-gate crop prices and typical smallholder yields. Loan officers keep them current in the console;
+ * every change is saved as a new policy version.
+ */
 export const DEFAULT_POLICY: Policy = {
   version: 1,
   seasonWindows: {
@@ -168,6 +193,8 @@ export const DEFAULT_POLICY: Policy = {
     insurancePremium: 0.04,
     graceDays: 15,
     voucherValidityDays: 45,
+    maxRepaymentShare: 0.5,
+    intercrop: { companionShare: 0.5, mainYieldFactor: 0.9 },
   },
   monitor: {
     greenupFromWeek: 4,
@@ -190,6 +217,8 @@ export const DEFAULT_POLICY: Policy = {
       maturityDays: 110,
       yieldT: 2.2,
       pricePerT: 480_000,
+      priceIndex: harvestCycle(10),
+      companions: ["cowpea", "soybean", "groundnut"],
       peakNdvi: 0.65,
       peakWeek: 9,
       items: [
@@ -208,6 +237,8 @@ export const DEFAULT_POLICY: Policy = {
       maturityDays: 120,
       yieldT: 2.5,
       pricePerT: 600_000,
+      priceIndex: harvestCycle(11),
+      companions: [],
       peakNdvi: 0.7,
       peakWeek: 10,
       items: [
@@ -225,6 +256,8 @@ export const DEFAULT_POLICY: Policy = {
       maturityDays: 120,
       yieldT: 1.5,
       pricePerT: 450_000,
+      priceIndex: harvestCycle(10),
+      companions: ["cowpea", "groundnut", "soybean"],
       peakNdvi: 0.6,
       peakWeek: 10,
       items: [
@@ -242,6 +275,8 @@ export const DEFAULT_POLICY: Policy = {
       maturityDays: 110,
       yieldT: 1.4,
       pricePerT: 700_000,
+      priceIndex: harvestCycle(10),
+      companions: [],
       peakNdvi: 0.65,
       peakWeek: 9,
       items: [
@@ -259,6 +294,8 @@ export const DEFAULT_POLICY: Policy = {
       maturityDays: 90,
       yieldT: 1.2,
       pricePerT: 450_000,
+      priceIndex: harvestCycle(9),
+      companions: ["cowpea", "groundnut"],
       peakNdvi: 0.55,
       peakWeek: 8,
       items: [
@@ -275,6 +312,8 @@ export const DEFAULT_POLICY: Policy = {
       maturityDays: 100,
       yieldT: 1.3,
       pricePerT: 800_000,
+      priceIndex: harvestCycle(9),
+      companions: [],
       peakNdvi: 0.6,
       peakWeek: 9,
       items: [
@@ -292,6 +331,8 @@ export const DEFAULT_POLICY: Policy = {
       maturityDays: 75,
       yieldT: 1.0,
       pricePerT: 900_000,
+      priceIndex: harvestCycle(10),
+      companions: [],
       peakNdvi: 0.55,
       peakWeek: 7,
       items: [

@@ -36,7 +36,9 @@ function postgresDriver(url: string): Driver {
   const sql = postgres(url, {
     prepare: false, // the transaction pooler can't keep prepared statements between requests
     max,
-    idle_timeout: 20,
+    // A long-running server keeps its connections: opening one costs several round trips, which is slow
+    // over a poor network. Serverless instances let them go quickly.
+    idle_timeout: config.serverless ? 20 : 600,
     connect_timeout: 15,
     onnotice: () => {},
     types: {

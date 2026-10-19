@@ -81,6 +81,11 @@ export function Alerts() {
                           Loan <span className="arrow">→</span>
                         </button>
                       )}
+                      {a.type === "CONSENT" && a.status === "OPEN" && (
+                        <button className="btn small" onClick={() => nav("/console/applications?tab=CONSENT")}>
+                          Confirm form <span className="arrow">→</span>
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

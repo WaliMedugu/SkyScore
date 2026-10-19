@@ -69,7 +69,7 @@ Paths are relative to `/api/v1`.
 | Method | Path | Description |
 |---|---|---|
 | GET | `/health` | Service status, version and database connection |
-| GET | `/meta` | Business date, USSD code, policy version, score bands, loan caps, pricing, crops and input packages |
+| GET | `/meta` | Business date, USSD code (`null` until one is issued), policy version, score bands, loan caps, pricing, and each crop's package, monthly price index and companions |
 | GET | `/stats` | Aggregate, non-personal figures for the public site |
 | POST | `/analyses/stream` | Analyse a boundary and stream the events and the result in one response |
 | POST | `/analyses` | Start an analysis job; returns `jobId` and `analysisId` (202) |
@@ -108,14 +108,16 @@ Paths are relative to `/api/v1`.
 
 | Method | Path | Roles | Description |
 |---|---|---|---|
-| GET | `/applications` | agent, officer | List applications. Query: `status`, `season` |
-| POST | `/applications` | agent, officer | Create an application for a field (`farmId`, optional `seasonYear`) |
+| GET | `/applications` | agent, officer | List applications. Query: `status`, `season`, `consent=waiting` |
+| POST | `/applications` | agent, officer | Create an application for a field (`farmId`, optional `seasonYear`, `crop`, `plantingMonth` from 4 to 8, `companionCrop`) |
 | POST | `/applications/stream` | agent, officer | Create an application and stream its analysis; ends with an `application` event |
 | GET | `/applications/{id}` | agent, officer | Application with assessment, offer and history |
 | POST | `/applications/{id}/decision` | officer | Approve or decline (`action`, `note`) |
 | POST | `/applications/{id}/otp` | agent, officer | Text the farmer a six-digit consent code |
 | POST | `/applications/{id}/accept` | agent, officer | Accept with the consent code (`otp`); opens the loan and its vouchers |
 | POST | `/applications/{id}/accept-in-person` | officer | Accept with a signed paper consent form (`formRef`) |
+| POST | `/applications/{id}/consent-form` | agent, officer | Capture a signed consent form (`formRef`). From an officer the loan opens (201); from an agent the form waits for an officer (202) |
+| POST | `/applications/{id}/consent-form/return` | officer | Send a captured form back to the agent (`note`) |
 | POST | `/applications/{id}/rescore` | officer | Score again under the current policy, or retry a failed analysis |
 | GET | `/loans` | agent, officer | List loans. Query: `state`, `health`, `season`, `farmerId` |
 | GET | `/loans/{id}` | agent, officer | Loan with ledger, vouchers, repayments, payments, alerts, history and the season chart |
@@ -146,8 +148,9 @@ Paths are relative to `/api/v1`.
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/portfolio/summary` | Book totals, health, repayment rate and the settlement queue |
+| GET | `/portfolio/summary` | Book totals, health, repayment and on-time rates, the settlement queue, and `lens`: women and men compared, and youth reach |
 | GET | `/portfolio/map` | Every field as GeoJSON with its status |
+| GET | `/portfolio/returning` | Farmers whose last loan has closed, with next season and next limit (`READY`, `APPLIED` or `OWES`) |
 | GET | `/alerts` | Monitoring alerts and farmer callback requests. Query: `status` |
 | POST | `/alerts/{id}/ack` | Acknowledge an alert |
 | GET | `/sms` | SMS log with delivery status; one-time codes are masked. Query: `phone`, `limit` |
@@ -206,7 +209,7 @@ A field analysed in the last seven days is answered from the stored result. Othe
 POST /api/v1/ussd?key=<secret>
 Content-Type: application/x-www-form-urlencoded
 
-sessionId=ATUid_1&serviceCode=*326*77%23&phoneNumber=08031234567&text=1
+sessionId=ATUid_1&serviceCode=*384*12345%23&phoneNumber=08031234567&text=1
 ```
 
 `text` holds the menu choices so far, separated by `*`. The reply is plain text beginning with `CON` (the session continues) or `END`. The `key` parameter is required when `SKYSCORE_USSD_SECRET` is set.

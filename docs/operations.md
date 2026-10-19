@@ -42,6 +42,10 @@ curl -H "Authorization: Bearer <CRON_SECRET>" https://<your-domain>/api/v1/cron/
 
 **Alerts** lists what needs attention: no green-up, unverified crops, crop stress, floods, harvests, missing imagery, overdue loans and farmers who asked to be called back from USSD. Acknowledge an alert when someone has picked it up. Alerts close automatically when their condition clears.
 
+## Consent forms
+
+When a field agent captures a farmer's signed paper consent form, it waits for a loan officer. Officers see it as a "Consent form to confirm" alert, and under **Applications**, **Consent forms to confirm**. On the application, check the paper form against the farmer and the offer, then choose **Confirm and open the loan**; or choose **Send back** with the reason, and the agent captures it again. Whoever captured a form can't confirm it.
+
 ## Settlement
 
 The bank pays agro-dealers for the inputs they hand over. SkyScore does not move money; it keeps the list of what is owed and records what was paid.
@@ -64,6 +68,14 @@ Farmers pay into the collection account, quoting their loan's payment reference 
 3. The farmer receives an SMS receipt with the remaining balance. A full repayment closes the loan; an on-time one raises the farmer's next limit.
 
 A bank reference can be recorded once only, so the same payment cannot be counted twice.
+
+## Next season
+
+The overview's **Ready for next season** list shows every farmer whose last loan has closed, with the limit they have earned and whether they have applied. Agents visit them before planting. On the farmer's page, **Apply for next season** starts the application with this season's crop and any companion crop; in the field app, the agent picks the field the farmer already has.
+
+## Who we lend to
+
+The overview compares women and men: approval rate, loan count and size, field size, loan per hectare, and repayment and on-time rates, with the youth share of borrowers. Gender and age are never part of the score. The figures show whether a gap in loan size comes from field size, which is expected, or from the terms, which would be a problem to fix.
 
 ## SMS
 

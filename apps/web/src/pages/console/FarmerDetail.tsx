@@ -3,10 +3,71 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router";
 import { api, errorText, post } from "../../lib/api";
 import { date, ha, naira, time } from "../../lib/format";
-import type { Application, Farm, Farmer, Loan, Sms } from "../../lib/types";
+import type { Application, Farm, Farmer, Loan, Meta, Sms } from "../../lib/types";
 import { Loading, Modal, Pill, useToast } from "../../components/chrome";
 import { MapView } from "../../components/MapView";
 import { PageHead } from "./Layout";
+
+/**
+ * Apply for inputs on a field. The crop is chosen per season (fields are rotated), with an optional legume
+ * sown between the rows of maize, sorghum or millet.
+ */
+function NewApplication({
+  farm,
+  crops,
+  again,
+  onCreated,
+  onError,
+}: {
+  farm: Farm;
+  crops: Meta["crops"];
+  again: boolean;
+  onCreated: (applicationId: string) => void;
+  onError: (e: unknown) => void;
+}) {
+  const [crop, setCrop] = useState(farm.crop);
+  const [companion, setCompanion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const companions = crops.find((c) => c.key === crop)?.companions ?? [];
+  return (
+    <span className="row gap-8 wrap">
+      <select className="input" style={{ width: "auto", padding: "4px 8px" }} value={crop} aria-label="This season's crop" onChange={(e) => (setCrop(e.target.value), setCompanion(""))}>
+        {crops.map((c) => (
+          <option key={c.key} value={c.key}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+      {companions.length > 0 && (
+        <select className="input" style={{ width: "auto", padding: "4px 8px" }} value={companion} aria-label="Companion crop" onChange={(e) => setCompanion(e.target.value)}>
+          <option value="">No companion crop</option>
+          {companions.map((k) => (
+            <option key={k} value={k}>
+              with {crops.find((c) => c.key === k)?.label.toLowerCase() ?? k}
+            </option>
+          ))}
+        </select>
+      )}
+      <button
+        className="btn small"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            const r = await post<{ applicationId: string }>("/applications", { farmId: farm.id, crop, companionCrop: companion || null });
+            onCreated(r.applicationId);
+          } catch (e) {
+            onError(e);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {again ? "Apply for next season" : "Apply for inputs"} <span className="arrow">→</span>
+      </button>
+    </span>
+  );
+}
 
 type Detail = Farmer & {
   farms: Farm[];
@@ -21,6 +82,7 @@ export function FarmerDetail() {
   const qc = useQueryClient();
   const toast = useToast();
   const { data: f } = useQuery({ queryKey: ["farmer", id], queryFn: () => api<Detail>(`/farmers/${id}`) });
+  const { data: meta } = useQuery({ queryKey: ["meta"], queryFn: () => api<Meta>("/meta") });
   const [modal, setModal] = useState<"bvn" | "pin" | null>(null);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -125,20 +187,14 @@ export function FarmerDetail() {
                     <Pill status={x.loan.state === "REPAID" ? "REPAID" : x.loan.health} label={`loan ${x.loan.state.replace(/_/g, " ").toLowerCase()}`} />
                   </Link>
                 )}
-                {!x.application && (
-                  <button
-                    className="btn small"
-                    onClick={async () => {
-                      try {
-                        const r = await post<{ applicationId: string }>("/applications", { farmId: x.id });
-                        nav(`/console/applications/${r.applicationId}`);
-                      } catch (e) {
-                        toast(errorText(e), true);
-                      }
-                    }}
-                  >
-                    Apply for inputs <span className="arrow">→</span>
-                  </button>
+                {(!x.application || x.loan?.state === "REPAID" || (!x.loan && ["DECLINED", "ERROR"].includes(x.application.status))) && meta && (
+                  <NewApplication
+                    farm={x}
+                    crops={meta.crops}
+                    again={!!x.application}
+                    onCreated={(appId) => nav(`/console/applications/${appId}`)}
+                    onError={(e) => toast(errorText(e), true)}
+                  />
                 )}
               </div>
             </div>

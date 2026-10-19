@@ -54,18 +54,39 @@ The officer sees the reason for the referral, the full analysis and the offer, a
 
 ## Offer sizing
 
-1. The crop's input package is priced per hectare from the policy.
-2. The financed area is the field area multiplied by the band multiplier.
-3. The principal is capped by the graduation ladder: ₦500,000 for a first loan, ₦900,000 after one loan repaid on time, and ₦1,500,000 after two or more.
-4. Quantities are rounded to whole bags or units. If rounding takes the principal over the cap, items are reduced until it fits.
-5. Interest is 6% flat for the season and the parametric insurance premium is 4%, both charged on the principal.
-6. The due date is the planting date plus the crop's maturity period, 30 days for harvest and sale, and a 15-day grace period.
+1. The season's crop is chosen on each application, so a field can be rotated (maize one season, soybean the next). A cereal can carry a legume companion (see below).
+2. The crop's input package is priced per hectare from the policy.
+3. The financed area is the field area multiplied by the band multiplier.
+4. The principal is held to the lower of two limits:
+   - **the graduation ladder:** ₦500,000 for a first loan, ₦900,000 after one loan repaid on time, ₦1,500,000 after two or more;
+   - **affordability:** the total repayable may take at most half (`maxRepaymentShare`) of the harvest's expected value at the price in the month the farmer sells to repay.
+5. Quantities are rounded to whole bags or units. If rounding takes the principal over the limit, items are reduced until it fits. If even one unit of each input is more than the harvest can repay, there is no offer.
+6. Interest is 6% flat for the season and the parametric insurance premium is 4%, both charged on the principal.
+7. The due date is the planting date plus the crop's maturity period, 30 days for harvest and sale, and a 15-day grace period.
 
-The offer also reports the expected yield and revenue, and the ratio of the total repayable amount to the expected revenue.
+The offer reports the expected yield, the harvest's value in the sale month, the share of it the repayment takes, and the month in which the same harvest would fetch the most.
+
+### Crop prices through the year
+
+Farm-gate prices in northern Nigeria fall when the harvest comes in, because every farmer sells at once, and climb through the lean season until the next harvest. Each crop's policy entry has a monthly price index (January to December, as a share of the yearly average). By default it follows that pattern from the crop's harvest month: 78% of the average at harvest, rising to 122% about three months before the next harvest.
+
+SkyScore values a harvest at the price in the month the farmer sells to repay, about a month after maturity, not at the yearly average. For a hectare of maize planted in June that is November, and the harvest is worth about ₦845,000. The same harvest stored and sold in July would fetch about ₦1.29 million (+52%). The offer shows both: the first sets the loan, and the second is the case for storage.
+
+Loan officers keep prices current on the policy page; each change is versioned. Offers already made keep the prices they were made with.
+
+### Companion crops
+
+Northern smallholders often sow a legume between the rows of a cereal. Maize can carry cowpea, soybean or groundnut; sorghum can carry cowpea, groundnut or soybean; millet can carry cowpea or groundnut. Rice, grown in standing water, takes no companion.
+
+- The companion is sown at half its normal density (`intercrop.companionShare`).
+- The main crop then yields 90% of its sole-crop yield (`intercrop.mainYieldFactor`).
+- The loan adds the companion's seed, and any of its inputs the main package doesn't already supply (the field is weeded and fertilised once).
+- The harvest value counts both crops, so an intercrop usually repays more comfortably: maize with cowpea repays at 38% of its harvest, maize alone at 42%.
+- Monitoring judges the main crop.
 
 ### Input packages
 
-Sample prices for the 2026 season. In production, the bank and its dealers set prices.
+Reference prices for the 2026 season, from agro-dealer quotes in Kaduna, Niger and the FCT. Loan officers update them on the policy page.
 
 | Crop | Tranche 1, per hectare | Tranche 2, per hectare | Total per hectare |
 |---|---|---|---|

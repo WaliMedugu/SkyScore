@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { requireAuth, requireRole, type AppEnv } from "../auth.ts";
 import { all, businessDate, json, logEvent, now, one, run } from "../db.ts";
 import { getPolicy, resetPolicy, savePolicyPatch } from "../policy.ts";
-import { portfolioMap, portfolioSummary } from "../portfolio.ts";
+import { portfolioMap, portfolioSummary, returningFarmers } from "../portfolio.ts";
 import { smsFor } from "../providers/sms.ts";
 import { DealerCreateSchema, DealerPatchSchema, PolicyPatchSchema } from "../schemas.ts";
 import { passwordChanged } from "../staff.ts";
@@ -94,6 +94,8 @@ export const portfolioRoutes = new Hono<AppEnv>();
 portfolioRoutes.use("*", requireAuth("agent", "officer"));
 portfolioRoutes.get("/summary", async (c) => c.json(await portfolioSummary()));
 portfolioRoutes.get("/map", async (c) => c.json(await portfolioMap()));
+/** Farmers whose last loan has closed: who can borrow again next season, and at what limit. */
+portfolioRoutes.get("/returning", async (c) => c.json(await returningFarmers()));
 
 export const alertRoutes = new Hono<AppEnv>();
 alertRoutes.use("*", requireAuth("agent", "officer"));

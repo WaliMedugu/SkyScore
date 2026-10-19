@@ -4,12 +4,110 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import { api } from "../../lib/api";
 import { ago, ha, naira, nairaShort, STATUS_FILL, words } from "../../lib/format";
-import type { Alert, Dealer, EventRow, MapFeature } from "../../lib/types";
+import type { Alert, BookLens, Dealer, EventRow, GenderGroup, MapFeature, ReturningFarmer } from "../../lib/types";
 import { Pill } from "../../components/chrome";
 import { MapView, type MapShape } from "../../components/MapView";
 import { PageHead, useSummary } from "./Layout";
 
 const LEGEND = ["HEALTHY", "WATCH", "STRESS", "FLOOD", "NO_DATA", "REPAID", "REVIEW", "APPROVED", "GHOST", "DECLINED"];
+
+const rate = (v: number | null | undefined) => (v == null ? "—" : `${Math.round(v)}%`);
+
+/**
+ * Women and men side by side. Gender is never a score input; this is how the bank sees whether women get
+ * smaller loans, and why (per hectare the terms are the same, so a gap means smaller fields).
+ */
+function WhoWeLendTo({ lens }: { lens: BookLens }) {
+  const women = lens.gender.find((g) => g.gender === "female");
+  const men = lens.gender.find((g) => g.gender === "male");
+  const rows: [string, (g: GenderGroup) => string][] = [
+    ["Farmers", (g) => String(g.farmers)],
+    ["Approval rate", (g) => rate(g.approvalRate)],
+    ["Loans", (g) => String(g.loans)],
+    ["Average loan", (g) => (g.averageLoan == null ? "—" : naira(g.averageLoan))],
+    ["Average field", (g) => (g.averageHa == null ? "—" : ha(g.averageHa))],
+    ["Loan per hectare", (g) => (g.perHectare == null ? "—" : naira(g.perHectare))],
+    ["Closed loans repaid", (g) => (g.closedLoans ? `${rate(g.repaymentRate)} of ${g.closedLoans}` : "none closed yet")],
+    ["Repaid on time", (g) => (g.closedLoans ? rate(g.onTimeRate) : "—")],
+  ];
+  let gap = "";
+  if (women?.averageLoan && men?.averageLoan && women.perHectare && men.perHectare) {
+    const size = Math.round((1 - women.averageLoan / men.averageLoan) * 100);
+    const perHa = Math.round((1 - women.perHectare / men.perHectare) * 100);
+    gap =
+      size > 0
+        ? `Women's loans are ${size}% smaller than men's on average${Math.abs(perHa) <= 5 ? `, but per hectare they're within ${Math.max(1, Math.abs(perHa))}%: the gap comes from smaller fields, not from the score.` : `, and ${perHa > 0 ? `${perHa}% smaller` : `${-perHa}% larger`} per hectare.`}`
+        : `Women's loans are as large as men's or larger (${-size}% on average).`;
+  }
+  return (
+    <section className="ruled" style={{ gridTemplateColumns: "minmax(0,1.4fr) minmax(0,1fr)" }}>
+      <div className="pad-lg stack gap-12">
+        <span className="label sq">Who we lend to</span>
+        <table className="table">
+          <thead>
+            <tr>
+              <th />
+              <th className="num">Women</th>
+              <th className="num">Men</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([label, fmt]) => (
+              <tr key={label}>
+                <td>{label}</td>
+                <td className="num mono">{women ? fmt(women) : "—"}</td>
+                <td className="num mono">{men ? fmt(men) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="pad-lg stack gap-12" style={{ background: "var(--fog)" }}>
+        <span className="label sq">The gender gap</span>
+        <span className="v num" style={{ fontSize: 56, lineHeight: 1 }}>
+          {rate(lens.women.shareOfLoans)}
+        </span>
+        <span className="label k">of loans go to women ({rate(lens.women.shareOfFarmers)} of farmers registered)</span>
+        {gap && <p style={{ fontSize: 15 }}>{gap}</p>}
+        <p className="muted" style={{ fontSize: 13 }}>
+          Gender and age are never inputs to the score. {rate(lens.youth.shareOfBorrowers)} of borrowers are aged {lens.youth.maxAge} or under.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+/** Farmers whose last loan has closed: next season's book, with the limit each has earned. */
+function ReturningFarmers() {
+  const { data: rows = [] } = useQuery({ queryKey: ["returning"], queryFn: () => api<ReturningFarmer[]>("/portfolio/returning") });
+  if (!rows.length) return null;
+  const ready = rows.filter((r) => r.status === "READY");
+  return (
+    <section className="ruled">
+      <div className="stack">
+        <div className="row between pad" style={{ borderBottom: "1px solid var(--rule)" }}>
+          <span className="label sq">Ready for next season · {ready.length} of {rows.length} returning farmers</span>
+          <span className="label faint">A loan repaid on time raises the next limit</span>
+        </div>
+        {rows.slice(0, 8).map((r) => (
+          <Link key={r.farmerId} to={`/console/farmers/${r.farmerId}`} className="row between pad wrap gap-8" style={{ borderBottom: "1px solid var(--rule)" }}>
+            <span className="stack gap-4">
+              <span style={{ fontWeight: 500 }}>{r.name}</span>
+              <span className="muted" style={{ fontSize: 13 }}>
+                {r.lastLoan.seasonYear} {words(r.lastLoan.crop).toLowerCase()} loan {r.lastLoan.state === "REPAID" ? (r.lastLoan.onTime ? "repaid on time" : "repaid late") : "overdue"}
+                {r.lastLoan.repaidOn ? ` · ${r.lastLoan.repaidOn}` : ""} · {ha(r.areaHa)}
+              </span>
+            </span>
+            <span className="row gap-8">
+              <span className="mono num">{r.status === "OWES" ? "—" : `${r.nextSeason}: up to ${nairaShort(r.nextLimit)}`}</span>
+              <Pill status={r.status === "READY" ? "APPROVED" : r.status === "APPLIED" ? "REVIEW" : "DEFAULTED"} label={r.status === "READY" ? "Ready to apply" : r.status === "APPLIED" ? "Applied" : "Owes"} />
+            </span>
+          </Link>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 export function Overview() {
   const nav = useNavigate();
@@ -54,8 +152,12 @@ export function Overview() {
           </span>
         </div>
         <div className="kpi accent">
-          <span className="v num">{s?.repaymentRate !== null && s?.repaymentRate !== undefined ? `${Math.round(s.repaymentRate)}%` : "—"}</span>
-          <span className="label k">Repaid on time ({s?.loans.byState.REPAID ?? 0} closed loans)</span>
+          <span className="v num">{s?.repaymentRate != null ? `${Math.round(s.repaymentRate)}%` : "—"}</span>
+          <span className="label k">
+            {s?.closedLoans
+              ? `Of ${s.closedLoans} closed loans repaid · ${Math.round(s.onTimeRate ?? 0)}% on time`
+              : "Repayment rate: no loan has closed yet"}
+          </span>
         </div>
         <div className="kpi fogbg">
           <span className="v num">{s?.ghostFarmsBlocked ?? "—"}</span>
@@ -134,6 +236,9 @@ export function Overview() {
           </div>
         </div>
       </section>
+
+      {s && <WhoWeLendTo lens={s.lens} />}
+      <ReturningFarmers />
 
       <section className="ruled cols-2">
         <div className="pad-lg stack gap-12">

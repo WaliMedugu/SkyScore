@@ -11,10 +11,15 @@ Developed by Team Tensor Labs for InnovateX 2026, Track A: Credit Solutions for 
 - **Ghost-farm detection.** Land with no farming history is capped at a score of 15 and declined.
 - **Review gates.** Thin farming records, disagreeing land-cover maps and unverified BVNs are referred to a loan officer.
 - **Input financing.** Offers are sized from the crop's input package, the field area and the risk band, and capped by a limit that rises with each loan repaid on time.
+- **Real farming patterns.** The crop is chosen each season, so fields can be rotated, and a cereal can carry a legume between its rows (maize with cowpea, sorghum with groundnut). The loan adds the legume's seed, and the harvest value counts both crops.
+- **Harvest-time prices.** The harvest is valued at the price in the month the farmer sells to repay, from a monthly price index per crop, not at the yearly average. Repayment may take at most half of that value, so offers shrink when prices fall.
 - **Vouchers instead of cash.** Inputs are released in two tranches as single-use vouchers redeemed at registered agro-dealers. The second tranche is released only after the satellites confirm that the crop has emerged.
 - **Bank settlement.** Each redemption becomes a payment instruction to the dealer's bank account. Bank staff settle instructions with the bank's transaction reference, singly or from a CSV export.
 - **Daily monitoring.** A scheduled job checks every open loan from space each morning: emergence, crop stress, flooding (with a parametric insurance claim) and harvest, then marks overdue loans and expires uncollected vouchers.
 - **Repayment tracking.** Farmers pay into the bank's collection account quoting their loan reference. Officers record each payment against the bank's reference.
+- **Consent with a second pair of eyes.** Farmers consent with a code sent by SMS, or on the signed paper form, which a field agent captures and a loan officer confirms. Whoever captures a form can't also confirm it.
+- **Returning farmers.** Farmers whose loans close appear on next season's list with the limit they've earned.
+- **Gender and youth lens.** The console compares women and men on approval, loan size, loan per hectare and repayment, and shows youth reach. Gender and age are never part of the score.
 - **Staff accounts and roles.** Loan officers, field agents, agro-dealers and administrators sign in with their own accounts. There is no public sign-up.
 - **Farmer self-service.** A USSD menu shows the loan balance, how to pay, field health and vouchers on any phone.
 - **Auditability.** A double-entry ledger for every money movement, and an audit trail for every decision and change.
@@ -155,6 +160,7 @@ Building, configuring and installing the app is covered in [docs/field-app.md](d
 | [Credit model](docs/credit-model.md) | Score factors, bands, ghost-farm rule, review gates, offer sizing, policy |
 | [Lending and monitoring](docs/lending-and-monitoring.md) | Applications, loan states, vouchers, monitoring rules, repayment, USSD, ledger |
 | [Operations](docs/operations.md) | Staff accounts, the daily run, settlement, repayments, SMS and BVN, policy changes |
+| [Product decisions](docs/product-decisions.md) | The questions a bank, regulator or farmer would ask, and what the product does about each |
 | [API reference](docs/api.md) | Authentication, endpoints, streaming, errors |
 | [Deployment](docs/deployment.md) | Supabase, environment variables, providers, Vercel |
 | [Field app](docs/field-app.md) | Running, configuring, building and installing the mobile app |

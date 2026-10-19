@@ -167,11 +167,18 @@ export interface Offer {
   eligible: boolean;
   reason: string;
   crop: CropKey;
+  /** Legume sown between the rows of the main crop, if any. */
+  companion: CropKey | null;
   areaHa: number;
   financedHa: number;
   multiplier: number;
+  /** Limit from the graduation ladder (rises with each loan repaid on time). */
   cap: number;
+  /** Largest principal the expected harvest can repay; the loan is held to the lower of the two. */
+  affordable: number;
   capApplied: boolean;
+  /** Which limit sized the loan when one did. */
+  capReason: "ladder" | "affordability" | null;
   items: OfferItem[];
   tranche1: number;
   tranche2: number;
@@ -184,7 +191,13 @@ export interface Offer {
   greenupCheckBy: string;
   dueDate: string;
   expectedYieldT: number;
+  /** Month (1–12) the farmer sells to repay: after harvest, before the due date. */
+  saleMonth: number;
+  /** Expected harvest value at that month's farm-gate prices. */
   expectedRevenue: number;
+  /** The month the same harvest would fetch the most, and what it would fetch (the case for storage). */
+  bestMonth: number;
+  bestRevenue: number;
   /** Loan repayment as a share of expected harvest value. */
   repaymentToRevenue: number;
 }

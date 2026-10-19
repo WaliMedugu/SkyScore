@@ -59,8 +59,19 @@ export const FarmCreateSchema = z.object({
 
 export const ApplicationCreateSchema = z.object({
   farmId: z.string().min(3),
-  seasonYear: z.number().int().min(2020).max(2100).optional().describe("This year or one of the next two; defaults to the next planting of the field's crop"),
+  seasonYear: z.number().int().min(2020).max(2100).optional().describe("This year or one of the next two; defaults to the next planting of the crop"),
+  crop: z
+    .enum(CROP_KEYS as [string, ...string[]])
+    .optional()
+    .describe("This season's crop (fields are rotated); defaults to the field's last crop"),
+  plantingMonth: z.number().int().min(1).max(12).optional().describe("Defaults to the crop's usual planting month"),
+  companionCrop: z
+    .enum(CROP_KEYS as [string, ...string[]])
+    .nullable()
+    .optional()
+    .describe("A legume sown between the main crop's rows (cowpea, soybean or groundnut with maize, sorghum or millet)"),
 });
+export const ConsentReturnSchema = z.object({ note: z.string().trim().min(3).max(300).describe("Why the form is sent back to the field agent") });
 
 export const DecisionSchema = z.object({
   action: z.enum(["approve", "decline"]),

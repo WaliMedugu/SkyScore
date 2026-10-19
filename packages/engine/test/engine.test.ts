@@ -6,7 +6,10 @@ import {
   assess,
   balanceOf,
   buildOffer,
+  canIntercrop,
   computeScore,
+  mergePolicy,
+  priceIn,
   expectedNdvi,
   feesCharged,
   historyGate,
@@ -168,6 +171,49 @@ describe("offer", () => {
     const o = buildOffer({ score: { ...score, ghost: true, decision: "DECLINE" }, areaHa: 1, crop: "maize", seasonYear: 2025, priorOnTimeLoans: 0, policy: P });
     expect(o.eligible).toBe(false);
     expect(o.principal).toBe(0);
+  });
+  it("values the harvest at the price when farmers sell to repay, not the yearly average", () => {
+    const o = buildOffer({ score, areaHa: 1, crop: "maize", seasonYear: 2026, priorOnTimeLoans: 0, policy: P });
+    // Planted mid-June, mature early October, sold in early November.
+    expect(o.saleMonth).toBe(11);
+    expect(priceIn(P.crops.maize, o.saleMonth)).toBeLessThan(P.crops.maize.pricePerT);
+    expect(o.expectedRevenue).toBe(Math.round(P.crops.maize.yieldT * priceIn(P.crops.maize, 11)));
+    // Stored and sold in the lean season, the same harvest fetches more.
+    expect(o.bestRevenue).toBeGreaterThan(o.expectedRevenue);
+    expect([6, 7, 8]).toContain(o.bestMonth);
+    expect(o.repaymentToRevenue).toBeLessThanOrEqual(P.lending.maxRepaymentShare);
+  });
+  it("adds a legume companion's seed and missing inputs, and counts its harvest", () => {
+    const sole = buildOffer({ score, areaHa: 2, crop: "maize", seasonYear: 2026, priorOnTimeLoans: 0, policy: P });
+    const mixed = buildOffer({ score, areaHa: 2, crop: "maize", companion: "cowpea", seasonYear: 2026, priorOnTimeLoans: 0, policy: P });
+    expect(mixed.companion).toBe("cowpea");
+    const keys = mixed.items.map((i) => i.key);
+    expect(keys).toEqual(expect.arrayContaining(["seed", "npk", "herbicide", "urea", "cowpea-seed", "cowpea-ssp", "cowpea-insecticide"]));
+    expect(keys.filter((k) => k.endsWith("herbicide"))).toHaveLength(1);
+    expect(mixed.principal).toBeGreaterThan(sole.principal);
+    expect(mixed.expectedRevenue).toBeGreaterThan(sole.expectedRevenue);
+    expect(mixed.tranche1 + mixed.tranche2).toBe(mixed.principal);
+  });
+  it("ignores a companion the crop can't be intercropped with", () => {
+    expect(canIntercrop(P, "rice", "cowpea")).toBe(false);
+    expect(canIntercrop(P, "maize", "maize")).toBe(false);
+    const o = buildOffer({ score, areaHa: 1, crop: "rice", companion: "cowpea", seasonYear: 2026, priorOnTimeLoans: 0, policy: P });
+    expect(o.companion).toBeNull();
+    expect(o.items.some((i) => i.key.startsWith("cowpea"))).toBe(false);
+  });
+  it("holds the loan to what the harvest can repay when crop prices collapse", () => {
+    const crash = mergePolicy(P, { crops: { maize: { pricePerT: 250_000 } } });
+    const o = buildOffer({ score, areaHa: 1, crop: "maize", seasonYear: 2026, priorOnTimeLoans: 0, policy: crash });
+    expect(o.eligible).toBe(true);
+    expect(o.capReason).toBe("affordability");
+    expect(o.principal).toBeLessThanOrEqual(o.affordable);
+    expect(o.totalRepayable).toBeLessThanOrEqual(Math.ceil(crash.lending.maxRepaymentShare * o.expectedRevenue));
+  });
+  it("refuses a loan the harvest can't repay at all", () => {
+    const worthless = mergePolicy(P, { crops: { maize: { pricePerT: 10_000 } } });
+    const o = buildOffer({ score, areaHa: 0.3, crop: "maize", seasonYear: 2026, priorOnTimeLoans: 0, policy: worthless });
+    expect(o.eligible).toBe(false);
+    expect(o.reason).toMatch(/too small to repay/);
   });
 });
 

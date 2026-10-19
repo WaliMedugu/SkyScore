@@ -57,7 +57,7 @@ const STEPS = [
     n: "05",
     title: "Watch the season",
     text: "Every new photo and radar pass updates the loan: green-up verified, stress and flooding flagged, harvest detected and a repayment reminder sent. Farmers check their loan by USSD on any phone.",
-    bullets: ["Daily checks from space", "Flood-triggered insurance", "Harvest-timed reminders", "USSD *326*77#"],
+    bullets: ["Daily checks from space", "Flood-triggered insurance", "Harvest-timed reminders", "USSD self-service on any phone"],
   },
 ];
 
@@ -67,6 +67,8 @@ const OBJECTIONS = [
   { k: "The wrong field", v: "GPS walk by an agent, BVN check, and one field can back only one loan.", tag: "Identity" },
   { k: "Diverted loans", v: "Inputs as vouchers at vetted dealers; tranche two only after green-up.", tag: "Use of funds" },
   { k: "Bad weather", v: "Flooding seen from space triggers the crop insurance claim.", tag: "Risk" },
+  { k: "Price swings", v: "The harvest is valued at the price when farmers sell to repay, not the year's average, and repayment can never take more than half of it.", tag: "Affordability" },
+  { k: "Women farmers", v: "Gender is never part of the score. The bank sees the gender gap, and repayment by gender, on its console.", tag: "Fairness" },
 ];
 
 const TEAM = [
@@ -193,14 +195,30 @@ export function Landing() {
           <span className="label k">Satellite photos read by SkyScore so far</span>
         </div>
         <div className="kpi fogbg">
-          <span className="v num">{stats?.repaymentRate != null ? `${Math.round(stats.repaymentRate)}%` : "—"}</span>
+          <span className="v num">{stats?.closedLoans ? `${Math.round(stats.repaymentRate ?? 0)}%` : "—"}</span>
           <span className="label k">
             {stats && stats.loans > 0
-              ? `Repaid · ${stats.loans} loans · ${nairaShort(stats.disbursed)} in inputs · ${stats.ghostFarmsBlocked} ghost ${stats.ghostFarmsBlocked === 1 ? "farm" : "farms"} blocked`
+              ? `Of ${stats.closedLoans} closed loans repaid${stats.closedLoans ? `, ${Math.round(stats.onTimeRate ?? 0)}% on time` : ""} · ${stats.activeLoans} more in the field · ${nairaShort(stats.disbursed)} in inputs`
               : "Repayment rate"}
           </span>
         </div>
       </section>
+      {stats && stats.loans > 0 && (
+        <section className="ruled cols-3">
+          <div className="kpi">
+            <span className="v num">{stats.womenShareOfLoans != null ? `${Math.round(stats.womenShareOfLoans)}%` : "—"}</span>
+            <span className="label k">Of loans go to women. Gender is never part of the score</span>
+          </div>
+          <div className="kpi">
+            <span className="v num">{stats.youthShareOfBorrowers != null ? `${Math.round(stats.youthShareOfBorrowers)}%` : "—"}</span>
+            <span className="label k">Of borrowers are aged 35 or under</span>
+          </div>
+          <div className="kpi">
+            <span className="v num">{stats.ghostFarmsBlocked}</span>
+            <span className="label k">Ghost {stats.ghostFarmsBlocked === 1 ? "farm" : "farms"} refused: land with no farming history</span>
+          </div>
+        </section>
+      )}
 
       {/* How it works */}
       <section id="how" className="ruled cols-2">

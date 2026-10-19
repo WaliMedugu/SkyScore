@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { api } from "../../lib/api";
 import { ago, ha, naira } from "../../lib/format";
 import type { Application } from "../../lib/types";
@@ -11,18 +11,25 @@ const TABS = [
   { k: "", label: "All" },
   { k: "REVIEW", label: "Needs review" },
   { k: "APPROVED", label: "Awaiting consent" },
+  { k: "CONSENT", label: "Consent forms to confirm" },
   { k: "ACCEPTED", label: "Became loans" },
   { k: "DECLINED", label: "Declined" },
   { k: "ANALYZING", label: "Reading satellites" },
 ];
 
+/** Next season back to three seasons ago. */
+const thisYear = Number(new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lagos", year: "numeric" }).format(new Date()));
+const SEASONS = [thisYear + 1, thisYear, thisYear - 1, thisYear - 2];
+
 export function Applications() {
   const nav = useNavigate();
-  const [status, setStatus] = useState("");
+  const [params] = useSearchParams();
+  const [status, setStatus] = useState(params.get("tab") ?? "");
   const [season, setSeason] = useState("");
   const { data, isLoading } = useQuery({
     queryKey: ["applications", status, season],
-    queryFn: () => api<Application[]>(`/applications?${new URLSearchParams({ ...(status ? { status } : {}), ...(season ? { season } : {}) })}`),
+    queryFn: () =>
+      api<Application[]>(`/applications?${new URLSearchParams({ ...(status === "CONSENT" ? { consent: "waiting" } : status ? { status } : {}), ...(season ? { season } : {}) })}`),
     refetchInterval: 10_000,
   });
 
@@ -31,8 +38,11 @@ export function Applications() {
       <PageHead label="Applications" title="Every field, scored from space.">
         <select className="select" style={{ width: "auto" }} value={season} onChange={(e) => setSeason(e.target.value)} aria-label="Season">
           <option value="">All seasons</option>
-          <option value="2025">2025 season</option>
-          <option value="2024">2024 season</option>
+          {SEASONS.map((y) => (
+            <option key={y} value={y}>
+              {y} season
+            </option>
+          ))}
         </select>
         <button className="btn lime" onClick={() => nav("/console/farmers/new")}>
           New application <span className="arrow">→</span>

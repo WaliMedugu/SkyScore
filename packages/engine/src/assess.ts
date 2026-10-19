@@ -21,6 +21,8 @@ export interface AssessInput {
   policy: Policy;
   asOf: string;
   crop?: CropKey;
+  /** Legume intercropped with the main crop this season. */
+  companion?: CropKey | null;
   plantingMonth?: number;
   seasonYear?: number;
 }
@@ -35,6 +37,7 @@ export function assess(inp: AssessInput): Assessment {
           score,
           areaHa: inp.bundle.areaHa,
           crop: inp.crop,
+          companion: inp.companion,
           seasonYear: inp.seasonYear,
           plantingMonth: inp.plantingMonth,
           priorOnTimeLoans: inp.farmer.priorOnTimeLoans,

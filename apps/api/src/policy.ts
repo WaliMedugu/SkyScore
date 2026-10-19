@@ -41,10 +41,18 @@ export function validatePolicy(p: Policy): string[] {
   if (!(p.score.landGate.minCropShare >= 0 && p.score.landGate.minCropShare <= 1)) problems.push("Land-cover gate must be a share between 0 and 1.");
   if (!(p.score.historyGate.minCultivated >= 0 && p.score.historyGate.minShare >= 0 && p.score.historyGate.minShare <= 1)) problems.push("History gate needs a season count ≥ 0 and a share between 0 and 1.");
   if (!(p.monitor.greenupFromWeek < p.monitor.greenupByWeek)) problems.push("The green-up check must open before it closes.");
+  if (!(p.lending.maxRepaymentShare >= 0.05 && p.lending.maxRepaymentShare <= 1)) problems.push("Repayment may take between 5% and 100% of the harvest's value.");
+  const ic = p.lending.intercrop;
+  if (!(ic && ic.companionShare > 0 && ic.companionShare <= 1 && ic.mainYieldFactor > 0 && ic.mainYieldFactor <= 1)) problems.push("Intercropping shares must be above 0 and at most 1.");
   for (const c of Object.values(p.crops)) {
     if (!(c.maturityDays >= 60 && c.maturityDays <= 200)) problems.push(`${c.label}: maturity must be 60–200 days.`);
     if (!(c.plantMonth >= 1 && c.plantMonth <= 12)) problems.push(`${c.label}: planting month must be 1–12.`);
     if (!(c.peakNdvi > 0.3 && c.peakNdvi < 0.95)) problems.push(`${c.label}: peak NDVI must be between 0.3 and 0.95.`);
+    if (!(c.yieldT > 0 && c.yieldT <= 20)) problems.push(`${c.label}: yield must be above 0 and at most 20 t/ha.`);
+    if (!(c.pricePerT > 0)) problems.push(`${c.label}: the crop price must be above 0.`);
+    if (!Array.isArray(c.priceIndex) || c.priceIndex.length !== 12 || c.priceIndex.some((v) => !(v >= 0.3 && v <= 3)))
+      problems.push(`${c.label}: the monthly price index needs 12 values between 30% and 300% of the average.`);
+    for (const k of c.companions ?? []) if (!p.crops[k] || k === c.key) problems.push(`${c.label}: companion "${k}" isn't another financed crop.`);
     for (const i of c.items) if (!(i.qtyPerHa >= 0 && i.unitPrice > 0)) problems.push(`${c.label}: ${i.name} needs a quantity ≥ 0 and a price above 0.`);
   }
   return problems;

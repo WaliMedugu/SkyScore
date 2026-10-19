@@ -167,7 +167,13 @@ export function PolicyPage() {
             {num(["lending", "insurancePremium"], "Crop insurance", { scale: 100, step: 0.5, suffix: "%" })}
             {num(["lending", "graceDays"], "Grace after harvest", { suffix: "days" })}
             {num(["lending", "voucherValidityDays"], "Voucher valid for", { suffix: "days" })}
+            {num(["lending", "maxRepaymentShare"], "Repayment may take at most", { scale: 100, suffix: "% of harvest" })}
+            {num(["lending", "intercrop", "companionShare"], "Companion crop sown at", { scale: 100, suffix: "% density" })}
+            {num(["lending", "intercrop", "mainYieldFactor"], "Main crop yield when intercropped", { scale: 100, suffix: "%" })}
           </div>
+          <p className="faint" style={{ fontSize: 12 }}>
+            The harvest is valued at the price in the month the farmer sells to repay. Loans are held to what that harvest can repay.
+          </p>
         </div>
         <div className="pad-lg stack gap-16">
           <span className="label sq">Monitoring</span>
@@ -222,6 +228,60 @@ export function PolicyPage() {
           </p>
         </div>
       </section>
+
+      <section className="ruled">
+        <div className="pad-lg stack gap-12">
+          <span className="label sq">Crop prices and yields</span>
+          <p className="faint" style={{ fontSize: 12 }}>
+            Farm-gate prices move through the year: lowest at harvest, when every farmer sells, and highest in the lean season. Enter each month's price as a percentage of the
+            yearly average; offers value the harvest at the month the farmer sells to repay.
+          </p>
+          <div className="scroll-x">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Crop</th>
+                  <th className="r">Yield (t/ha)</th>
+                  <th className="r">Average price (₦/t)</th>
+                  {MONTHS.map((m) => (
+                    <th key={m} className="r">
+                      {m}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {Object.values(p.crops).map((c) => (
+                  <tr key={c.key}>
+                    <td>{c.label}</td>
+                    <td className="r" style={{ width: 90 }}>
+                      <input className="input num" type="number" step={0.1} disabled={!can} value={c.yieldT} onChange={(e) => setP(set(p, ["crops", c.key, "yieldT"], Number(e.target.value)))} />
+                    </td>
+                    <td className="r" style={{ width: 130 }}>
+                      <input className="input num" type="number" step={5000} disabled={!can} value={c.pricePerT} onChange={(e) => setP(set(p, ["crops", c.key, "pricePerT"], Number(e.target.value)))} />
+                    </td>
+                    {MONTHS.map((m, i) => (
+                      <td key={m} className="r" style={{ width: 64 }}>
+                        <input
+                          className="input num"
+                          type="number"
+                          step={1}
+                          disabled={!can}
+                          aria-label={`${c.label} price in ${m}, % of average`}
+                          value={Math.round((c.priceIndex?.[i] ?? 1) * 100)}
+                          onChange={(e) => setP(set(p, ["crops", c.key, "priceIndex", i], Number(e.target.value) / 100))}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

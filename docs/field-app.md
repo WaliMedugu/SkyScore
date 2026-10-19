@@ -9,8 +9,8 @@ Field agents can:
 - see the day at a glance: their farmers, their area and the open alerts from the satellites;
 - find a farmer or register a new one with their consent, run the BVN check and set the farmer's USSD PIN;
 - map a field by walking its boundary with GPS or by tapping its corners on satellite imagery;
-- apply in four steps (farmer, field, crop, review) and watch the satellite analysis stream in: photos counted as they arrive, the greenness chart and a card for each season;
-- show the farmer the score, the six factors and the offer, then take consent with the code texted to the farmer;
+- apply in four steps (farmer, field, crop, review) and watch the satellite analysis stream in: photos counted as they arrive, the greenness chart and a card for each season. A returning farmer applies on the field they already have; the crop is chosen for the season, with an optional legume between the rows;
+- show the farmer the score, the six factors, the offer and what the harvest is worth at the price when they sell, then take consent: the code texted to the farmer, or the reference of the signed paper form, which a loan officer confirms;
 - show the farmer's loan, the crop as seen from space and the vouchers as QR codes.
 
 Agro-dealers can:

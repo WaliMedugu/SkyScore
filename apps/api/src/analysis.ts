@@ -284,6 +284,7 @@ export interface AssessOpts {
   farmer?: FarmerProfile;
   asOf?: string;
   crop?: CropKey;
+  companion?: CropKey | null;
   plantingMonth?: number;
   seasonYear?: number;
 }
@@ -314,6 +315,7 @@ export async function analysisDto(analysisId: string, o: AssessOpts = {}) {
     policy,
     asOf,
     crop: o.crop,
+    companion: o.companion,
     plantingMonth: o.plantingMonth,
     seasonYear,
   });

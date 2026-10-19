@@ -52,7 +52,7 @@ export function LoanDetail() {
 
   return (
     <div>
-      <PageHead label={`Loan · ${l.cropLabel} · ${l.seasonYear} season`} title={l.farmer?.name ?? "Loan"}>
+      <PageHead label={`Loan · ${l.cropLabel}${l.companionLabel ? ` with ${l.companionLabel.toLowerCase()}` : ""} · ${l.seasonYear} season`} title={l.farmer?.name ?? "Loan"}>
         <Pill status={l.state} />
         {l.state !== "REPAID" && <Pill status={l.health} />}
         {open && (

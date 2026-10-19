@@ -11,6 +11,26 @@ import { MapView } from "../../components/MapView";
 import { FactorBars, HistoryChart, ScoreDial, SeasonChips, Timelapse } from "../../components/science";
 import { PageHead } from "./Layout";
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const month = (m: number | undefined) => (m ? MONTHS[m - 1] : "");
+
+/** What the harvest is worth when the farmer sells to repay, and what storing it would earn. */
+export function HarvestValue({ offer }: { offer: NonNullable<Application["offer"]> }) {
+  if (!offer.saleMonth)
+    return (
+      <p className="muted" style={{ fontSize: 13 }}>
+        Expected harvest {naira(offer.expectedRevenue)}; repayment is {pct(offer.repaymentToRevenue)} of it.
+      </p>
+    );
+  const gain = offer.bestRevenue > offer.expectedRevenue ? Math.round((offer.bestRevenue / offer.expectedRevenue - 1) * 100) : 0;
+  return (
+    <p className="muted" style={{ fontSize: 13 }}>
+      Expected harvest {naira(offer.expectedRevenue)} at {month(offer.saleMonth)} prices, when the farmer sells to repay; repayment is {pct(offer.repaymentToRevenue)} of it.
+      {gain > 0 ? ` Stored until ${month(offer.bestMonth)}, the same harvest would fetch ${naira(offer.bestRevenue)} (+${gain}%).` : ""}
+    </p>
+  );
+}
+
 export function OfferTable({ offer }: { offer: NonNullable<Application["offer"]> }) {
   return (
     <table className="table">
@@ -71,6 +91,7 @@ export function ApplicationDetail() {
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [paper, setPaper] = useState(false);
   const [formRef, setFormRef] = useState("");
+  const [returning, setReturning] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (!a) return <Loading />;
@@ -93,7 +114,7 @@ export function ApplicationDetail() {
 
   return (
     <div>
-      <PageHead label={`Application · ${a.seasonYear} season`} title={a.farmer?.name ?? "Application"}>
+      <PageHead label={`Application · ${a.seasonYear} season · ${a.cropLabel}${a.companionLabel ? ` with ${a.companionLabel.toLowerCase()}` : ""}`} title={a.farmer?.name ?? "Application"}>
         <Pill status={a.status} />
         {a.ghost && <Pill status="GHOST" label="ghost farm" />}
         {a.status === "REVIEW" && officer && (
@@ -121,9 +142,9 @@ export function ApplicationDetail() {
             Text the farmer a consent code <span className="arrow">→</span>
           </button>
         )}
-        {a.status === "APPROVED" && officer && (
+        {a.status === "APPROVED" && !a.consentForm && (
           <button className="btn ghost" disabled={busy} onClick={() => setPaper(true)}>
-            Record signed consent form
+            {officer ? "Record signed consent form" : "Capture signed consent form"}
           </button>
         )}
         {officer && ["REVIEW", "APPROVED", "DECLINED", "ERROR"].includes(a.status) && (
@@ -142,6 +163,39 @@ export function ApplicationDetail() {
         <div className="pad-lg stack gap-12" style={{ borderBottom: "1px solid var(--rule)" }}>
           <div className="loading-bar" />
           <p className="lead">Reading this field's satellite history…</p>
+        </div>
+      )}
+
+      {a.status === "APPROVED" && a.consentForm && (
+        <div className="row between wrap gap-12 pad-lg accent">
+          <span className="stack gap-4">
+            <span className="label">Signed consent form waiting{officer ? " for you" : " for a loan officer"}</span>
+            <span style={{ fontSize: 17 }}>
+              Form {a.consentForm.ref}, captured {a.consentForm.byName ? `by ${a.consentForm.byName} ` : ""}
+              {a.consentForm.at ? ago(a.consentForm.at) : ""}. Check the paper form, then open the loan.
+            </span>
+          </span>
+          {officer && (
+            <span className="row gap-8">
+              <button
+                className="btn"
+                disabled={busy || a.consentForm.by === user?.id}
+                title={a.consentForm.by === user?.id ? "Someone else must confirm a form you captured." : undefined}
+                onClick={() =>
+                  act(async () => {
+                    const r = await post<{ loan: Loan }>(`/applications/${a.id}/consent-form`, { formRef: a.consentForm!.ref });
+                    toast(`Loan created. Voucher ${r.loan.vouchers[0]?.code} issued.`);
+                    nav(`/console/loans/${r.loan.id}`);
+                  })
+                }
+              >
+                Confirm and open the loan <span className="arrow">→</span>
+              </button>
+              <button className="btn ghost" disabled={busy} onClick={() => setReturning(true)}>
+                Send back
+              </button>
+            </span>
+          )}
         </div>
       )}
 
@@ -239,12 +293,19 @@ export function ApplicationDetail() {
               <div className="row between" style={{ alignItems: "baseline" }}>
                 <span className="display d-md num">{naira(a.offer.principal)}</span>
                 <span className="label faint">
-                  {a.farm?.cropLabel} · {ha(a.offer.financedHa)} financed{a.offer.capApplied ? " · first-loan cap applied" : ""}
+                  {a.cropLabel}
+                  {a.companionLabel ? ` with ${a.companionLabel.toLowerCase()}` : ""} · {ha(a.offer.financedHa)} financed
+                  {a.offer.capReason === "affordability"
+                    ? " · held to what the harvest can repay"
+                    : a.offer.capApplied
+                      ? ` · limit ${naira(a.offer.cap)} at this step of the ladder`
+                      : ""}
                 </span>
               </div>
               <OfferTable offer={a.offer} />
+              <HarvestValue offer={a.offer} />
               <p className="muted" style={{ fontSize: 13 }}>
-                Expected harvest {naira(a.offer.expectedRevenue)}; repayment is {pct(a.offer.repaymentToRevenue)} of it. Green-up check between {date(a.offer.greenupCheckFrom)} and {date(a.offer.greenupCheckBy)}.
+                Green-up check between {date(a.offer.greenupCheckFrom)} and {date(a.offer.greenupCheckBy)}.
               </p>
             </>
           ) : (
@@ -318,16 +379,41 @@ export function ApplicationDetail() {
             onSubmit={(e) => {
               e.preventDefault();
               void act(async () => {
-                const loan = await post<Loan>(`/applications/${a.id}/accept-in-person`, { formRef });
-                toast(`Loan created. Voucher ${loan.vouchers[0]?.code} sent to the farmer.`);
-                nav(`/console/loans/${loan.id}`);
+                const r = await post<{ status: string; loan?: Loan }>(`/applications/${a.id}/consent-form`, { formRef });
+                setPaper(false);
+                if (r.loan) {
+                  toast(`Loan created. Voucher ${r.loan.vouchers[0]?.code} issued.`);
+                  nav(`/console/loans/${r.loan.id}`);
+                } else toast("Consent form sent to a loan officer to confirm.");
               });
             }}
           >
-            <p className="muted">Use this when the farmer signed the loan consent form in person at a branch or hub. Enter the form's reference number; it is kept with the loan's history.</p>
+            <p className="muted">
+              {officer
+                ? "Use this when the farmer signed the loan consent form in person at a branch or hub. Enter the form's reference number; it is kept with the loan's history."
+                : "Enter the reference of the consent form the farmer signed. A loan officer checks the form and opens the loan."}
+            </p>
             <input className="input" value={formRef} onChange={(e) => setFormRef(e.target.value)} placeholder="Form reference, e.g. CF-2026-0042" required minLength={3} aria-label="Form reference" />
             <button className="btn lime" disabled={busy || formRef.trim().length < 3}>
-              Accept the offer <span className="arrow">→</span>
+              {officer ? "Accept the offer" : "Send to a loan officer"} <span className="arrow">→</span>
+            </button>
+          </form>
+        </Modal>
+      )}
+
+      {returning && a.consentForm && (
+        <Modal title={`Send form ${a.consentForm.ref} back`} onClose={() => setReturning(false)}>
+          <form
+            className="stack gap-16"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act(() => post(`/applications/${a.id}/consent-form/return`, { note }), "Sent back to the field agent.").then(() => setReturning(false));
+            }}
+          >
+            <p className="muted">Say what's wrong with the form, for example unsigned, unreadable, or the wrong person. The agent captures it again.</p>
+            <textarea className="input" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason" required />
+            <button className="btn danger" disabled={busy || note.trim().length < 3}>
+              Send back <span className="arrow">→</span>
             </button>
           </form>
         </Modal>

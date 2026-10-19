@@ -17,14 +17,16 @@ A field agent or loan officer creates an application for a registered field. The
 
 Loan officers approve or decline applications in review (`POST /applications/{id}/decision`, with a note) and can rescore an application under the current policy (`POST /applications/{id}/rescore`).
 
-The season defaults to the next planting season for the field's crop, and may be up to two years ahead. The score is judged on the history available on 1 March of that season, or today if earlier.
+Each application names the season's crop (`crop`, default: the field's last crop), an optional planting month between April and August (rain-fed crops only), and an optional legume companion (`companionCrop`) for maize, sorghum or millet. The season defaults to the next planting of that crop, and may be up to two years ahead. The score is judged on the history available on 1 March of that season, or today if earlier.
+
+A field with a loan that isn't closed, including one whose vouchers haven't been collected yet, can't be financed again until that loan is repaid.
 
 ### Consent and acceptance
 
 A loan opens only with the farmer's recorded consent, in one of two ways:
 
 - **By SMS.** The agent sends a consent code (`POST /applications/{id}/otp`). The farmer receives a six-digit code, valid for ten minutes, and gives it to the agent, who submits it (`POST /applications/{id}/accept`). The code is stored hashed and is masked in the SMS log.
-- **On paper.** The farmer signs the loan form at the branch or hub, and an officer records the form's reference (`POST /applications/{id}/accept-in-person`). This is the route for farmers without a phone signal and for farmers who have switched SMS off.
+- **On paper.** The farmer signs the loan consent form. A loan officer who has the form records its reference and the loan opens (`POST /applications/{id}/consent-form`, or `/accept-in-person`). A field agent who collects the form captures its reference with the same call; the form then waits for an officer, who checks it and opens the loan, or sends it back with a reason (`POST /applications/{id}/consent-form/return`). Whoever captured a form can't also confirm it. This is the route for farmers without a phone signal, and for farmers who have switched SMS off.
 
 When the loan opens, a tranche 1 voucher is issued and a tranche 2 voucher is created on hold.
 
@@ -103,6 +105,10 @@ Alerts close automatically when their condition clears, for example when a crop 
 
 Business dates (voucher expiry, due dates, overdue checks, monitoring) follow the calendar in Africa/Lagos.
 
+## Returning farmers
+
+When a loan closes, the farmer appears on the console's "Ready for next season" list (`GET /portfolio/returning`) with the season they can apply for and the limit they have earned: one step up the graduation ladder for each loan repaid on time. A farmer whose loan went overdue is listed as owing and must repay first. Applying again reads the field's satellite record again, so each season adds to the farmer's history.
+
 ## Repayment
 
 Each loan has a payment reference of the form `SKR-XXXX-XXXX`. Farmers pay into the bank's collection account (`COLLECTION_ACCOUNT_NO`), at a branch, by transfer or through an agent, quoting that reference. USSD option 2 and the harvest and overdue messages tell the farmer the account and the reference.
@@ -111,7 +117,7 @@ An officer records each payment against the bank's transaction or receipt refere
 
 ## USSD
 
-The USSD service (default code `*326*77#`) offers:
+The USSD service, on the code the telecom operator issues (`SKYSCORE_USSD_CODE`), offers:
 
 1. My loan: balance, due date and status
 2. How to repay: the amount owed, the collection account and the loan's payment reference

@@ -1,11 +1,12 @@
-// New application in four steps: the farmer (found or registered), the field, the crop, then a review
-// before the satellites read the field.
+// New application in four steps: the farmer (found or registered), the field (a field already mapped for a
+// returning farmer, or a new one), this season's crop with any legume between its rows, then a review.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api.dart';
+import '../format.dart';
 import '../theme.dart';
 import 'analysis.dart';
 import 'farmers.dart';
@@ -33,7 +34,12 @@ class _ApplyScreenState extends State<ApplyScreen> {
   int _step = 0;
   Json? _farmer;
   FieldResult? _field;
+  /// A field already mapped for this farmer: a returning farmer applies on it for another season.
+  Json? _existingFarm;
+  Future<List<Json>>? _farms;
   String? _crop;
+  /// A legume sown between the rows of maize, sorghum or millet.
+  String? _companion;
   String _tenure = 'family';
   late Future<Json> _meta = Api.getJson('/meta');
   bool _busy = false;
@@ -43,12 +49,25 @@ class _ApplyScreenState extends State<ApplyScreen> {
   void initState() {
     super.initState();
     _farmer = widget.farmer;
-    if (_farmer != null) _step = 1;
+    if (_farmer != null) {
+      _step = 1;
+      _farms = _loadFarms(_farmer!);
+    }
   }
+
+  Future<List<Json>> _loadFarms(Json farmer) => Api.getList('/farms', {'farmerId': '${farmer['id']}'});
+
+  /// Picks a field already mapped; this season's crop starts as the one it grew last.
+  void _useFarm(Json farm) => setState(() {
+        _existingFarm = farm;
+        _field = null;
+        _crop = '${farm['crop']}';
+        _companion = null;
+      });
 
   bool get _canNext => switch (_step) {
         0 => _farmer != null,
-        1 => _field != null,
+        1 => _field != null || _existingFarm != null,
         2 => _crop != null,
         _ => false,
       };
@@ -66,7 +85,12 @@ class _ApplyScreenState extends State<ApplyScreen> {
 
   Future<void> _mapField() async {
     final r = await openPage<FieldResult>(context, FieldMapScreen(initial: _field));
-    if (r != null && mounted) setState(() => _field = r);
+    if (r != null && mounted) {
+      setState(() {
+        _field = r;
+        _existingFarm = null;
+      });
+    }
   }
 
   Future<void> _submit() async {
@@ -75,17 +99,20 @@ class _ApplyScreenState extends State<ApplyScreen> {
       _error = null;
     });
     try {
-      final r = await Api.post('/farms', {
-        'farmerId': _farmer!['id'],
-        'polygon': _field!.toGeoJson(),
-        'crop': _crop,
-        'tenure': _tenure,
-        'mapMethod': _field!.method,
-      });
+      final farm = _existingFarm ??
+          (await Api.post('/farms', {
+            'farmerId': _farmer!['id'],
+            'polygon': _field!.toGeoJson(),
+            'crop': _crop,
+            'tenure': _tenure,
+            'mapMethod': _field!.method,
+          }))['farm'] as Json;
       if (!mounted) return;
       await Navigator.pushReplacement(
         context,
-        MaterialPageRoute<void>(builder: (_) => AnalysisScreen(farm: r['farm'] as Json, farmerName: '${_farmer!['name'] ?? ''}')),
+        MaterialPageRoute<void>(
+          builder: (_) => AnalysisScreen(farm: farm, farmerName: '${_farmer!['name'] ?? ''}', crop: _crop, companion: _companion),
+        ),
       );
     } catch (e) {
       if (mounted) setState(() => _error = friendlyError(e));
@@ -123,6 +150,8 @@ class _ApplyScreenState extends State<ApplyScreen> {
                 selected: _farmer,
                 onSelected: (f) => setState(() {
                   _farmer = f;
+                  _farms = _loadFarms(f);
+                  _existingFarm = null;
                   _step = 1;
                 }),
                 onClear: () => setState(() => _farmer = null),
@@ -136,7 +165,48 @@ class _ApplyScreenState extends State<ApplyScreen> {
     );
   }
 
-  Widget _fieldStep() {
+  Widget _fieldStep() => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        FutureBuilder<List<Json>>(
+          future: _farms,
+          builder: (context, snap) {
+            final farms = snap.data ?? const <Json>[];
+            if (farms.isEmpty) return const SizedBox.shrink();
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const SkSectionLabel('Fields already mapped'),
+              for (final farm in farms) ...[
+                _existingFieldCard(farm),
+                const SizedBox(height: Sk.gap),
+              ],
+              const SkSectionLabel('Or a new field'),
+            ]);
+          },
+        ),
+        _newFieldStep(),
+      ]);
+
+  /// A field the farmer already has. One with a loan still running can't back another until it's repaid.
+  Widget _existingFieldCard(Json farm) {
+    final loan = farm['loan'] as Json?;
+    final open = loan != null && !const ['REPAID', 'DECLINED', 'EXPIRED'].contains(loan['state']);
+    final selected = _existingFarm?['id'] == farm['id'];
+    return SkCard(
+      highlight: selected,
+      label: '${farm['name'] ?? 'Field'}',
+      meta: open ? 'loan running' : '${asNum(farm['areaHa'])?.toStringAsFixed(2) ?? '–'} ha',
+      onTap: open ? null : () => _useFarm(farm),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        Expanded(
+          child: Text(
+            open ? 'Can be financed again once the current loan is repaid.' : 'Last grown: ${farm['cropLabel'] ?? farm['crop'] ?? '–'}',
+            style: SkType.small(color: selected ? Sk.paper.withValues(alpha: 0.7) : Sk.muted),
+          ),
+        ),
+        Icon(selected ? Icons.check_circle_rounded : (open ? Icons.lock_clock_outlined : Icons.landscape_outlined), color: selected ? Sk.lime : null),
+      ]),
+    );
+  }
+
+  Widget _newFieldStep() {
     final f = _field;
     if (f == null) {
       return SkCard(
@@ -185,7 +255,10 @@ class _ApplyScreenState extends State<ApplyScreen> {
                   highlight: c['key'] == _crop,
                   label: '${c['label']}',
                   minHeight: 112,
-                  onTap: () => setState(() => _crop = c['key'] as String),
+                  onTap: () => setState(() {
+                    _crop = c['key'] as String;
+                    _companion = null;
+                  }),
                   child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
                     Expanded(
                       child: Text(
@@ -197,22 +270,42 @@ class _ApplyScreenState extends State<ApplyScreen> {
                   ]),
                 ),
             ]),
-            const SkSectionLabel('Land'),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final t in _tenures) _Choice(label: t.$2, selected: _tenure == t.$1, onTap: () => setState(() => _tenure = t.$1)),
-            ]),
+            ..._companionChoice(crops),
+            if (_existingFarm == null) ...[
+              const SkSectionLabel('Land'),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final t in _tenures) _Choice(label: t.$2, selected: _tenure == t.$1, onTap: () => setState(() => _tenure = t.$1)),
+              ]),
+            ],
           ]);
         },
       );
 
+  /// Cereals are often grown with a legume between the rows; the loan then adds the legume's seed.
+  List<Widget> _companionChoice(List<Json> crops) {
+    final crop = crops.where((c) => c['key'] == _crop).firstOrNull;
+    final companions = ((crop?['companions'] as List?) ?? const []).cast<String>();
+    if (companions.isEmpty) return const [];
+    String label(String k) => '${crops.where((c) => c['key'] == k).firstOrNull?['label'] ?? k}'.toLowerCase();
+    return [
+      const SkSectionLabel('Grown with a legume between the rows?'),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        _Choice(label: 'No', selected: _companion == null, onTap: () => setState(() => _companion = null)),
+        for (final k in companions) _Choice(label: 'With ${label(k)}', selected: _companion == k, onTap: () => setState(() => _companion = k)),
+      ]),
+    ];
+  }
+
   Widget _reviewStep() {
     final f = _farmer!;
-    final field = _field!;
+    final field = _field;
+    final existing = _existingFarm;
     return FutureBuilder<Json>(
       future: _meta,
       builder: (context, snap) {
         final crops = ((snap.data?['crops'] as List?) ?? const []).cast<Json>();
         final crop = crops.where((c) => c['key'] == _crop).firstOrNull;
+        final companion = crops.where((c) => c['key'] == _companion).firstOrNull;
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
@@ -231,15 +324,18 @@ class _ApplyScreenState extends State<ApplyScreen> {
           SkGridRow(children: [
             SkCard(
               label: 'Field',
-              meta: field.method == 'gps' ? 'GPS' : 'map',
+              meta: existing != null ? 'mapped before' : (field!.method == 'gps' ? 'GPS' : 'map'),
               onTap: () => setState(() => _step = 1),
-              child: SkBigStat(value: field.hectares.toStringAsFixed(2), unit: 'ha', size: 40),
+              child: SkBigStat(value: existing != null ? (asNum(existing['areaHa'])?.toStringAsFixed(2) ?? '–') : field!.hectares.toStringAsFixed(2), unit: 'ha', size: 40),
             ),
             SkCard(
               label: 'Crop',
-              meta: _tenures.firstWhere((t) => t.$1 == _tenure).$2.toLowerCase(),
+              meta: existing != null ? 'this season' : _tenures.firstWhere((t) => t.$1 == _tenure).$2.toLowerCase(),
               onTap: () => setState(() => _step = 2),
-              child: Text('${crop?['label'] ?? _crop}', style: SkType.title(30)),
+              child: Text(
+                '${crop?['label'] ?? _crop}${companion != null ? ' with ${'${companion['label']}'.toLowerCase()}' : ''}',
+                style: SkType.title(companion != null ? 22 : 30),
+              ),
             ),
           ]),
           const SizedBox(height: 18),

@@ -34,7 +34,7 @@ publicRoutes.get("/meta", (c) => {
   return c.json({
     version: VERSION,
     businessDate: businessDate(),
-    ussdCode: config.ussdCode,
+    ussdCode: config.ussdCode || null,
     policyVersion: p.version,
     bands: p.score.bands,
     caps: p.lending.caps,
@@ -48,6 +48,8 @@ publicRoutes.get("/meta", (c) => {
       maturityDays: cr.maturityDays,
       yieldT: cr.yieldT,
       pricePerT: cr.pricePerT,
+      priceIndex: cr.priceIndex,
+      companions: cr.companions ?? [],
       items: cr.items,
     })),
   });

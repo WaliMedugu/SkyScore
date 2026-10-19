@@ -18,6 +18,7 @@ SkyScore needs one Supabase project for its data and staff accounts. The API and
    ```
 
    Alternatively, paste each file into the SQL editor and run them in order.
+3. Give the API its own database login. The migrations create the role `skyscore_api`; set its password in the SQL editor with `alter role skyscore_api password '<a long random password>';`. The API connects as `skyscore_api.<project-ref>` through the transaction pooler, so it never needs the `postgres` password.
 
 ### Configure Auth
 
@@ -31,7 +32,7 @@ In **Authentication**:
 
 | Setting | Where to find it | Variable |
 |---|---|---|
-| Connection string | **Connect**, then **Transaction pooler** (port 6543), with the database password filled in | `DATABASE_URL` |
+| Connection string | **Connect**, then **Transaction pooler** (port 6543), with the user `skyscore_api.<project-ref>` and its password | `DATABASE_URL` |
 | Project URL | **Project Settings**, **Data API** | `SUPABASE_URL` |
 | Secret key | **Project Settings**, **API Keys**, **Secret keys** | `SUPABASE_SECRET_KEY` |
 | Publishable key | **Project Settings**, **API Keys** | `VITE_SUPABASE_PUBLISHABLE_KEY` (website build) |
@@ -102,7 +103,7 @@ Settings are read from the environment, or from a `.env` file in the repository 
 | `COLLECTION_BANK` | `Ecobank` | Bank that receives repayments |
 | `COLLECTION_ACCOUNT_NO` | none | Collection account number shown to farmers on USSD and SMS |
 | `COLLECTION_ACCOUNT_NAME` | none | Collection account name |
-| `SKYSCORE_USSD_CODE` | `*326*77#` | USSD code shown to farmers |
+| `SKYSCORE_USSD_CODE` | none | The USSD service code your operator issues; shown to farmers once set |
 | `SKYSCORE_USSD_SECRET` | none | When set, the USSD callback must be called with `?key=<secret>` |
 
 ### Server

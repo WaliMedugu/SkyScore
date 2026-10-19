@@ -1,7 +1,7 @@
 // Row → JSON shapes shared by the web console and the field app. Lists load their related rows in a fixed
 // number of queries (never one query per row), so pages stay fast however long the list is.
 import { accounts, balanceOf, type CropKey, type JournalEntry, type MonitorResult, type Offer, type Polygon } from "@skyscore/engine";
-import { all, json } from "./db.ts";
+import { all, json, one } from "./db.ts";
 import { getPolicy } from "./policy.ts";
 
 export interface FarmerRow {
@@ -55,6 +55,9 @@ export interface ApplicationRow {
   analysis_id: string | null;
   status: string;
   season_year: number;
+  crop: CropKey;
+  planting_month: number | null;
+  companion_crop: CropKey | null;
   score: number | null;
   band: string | null;
   decision: string | null;
@@ -66,6 +69,9 @@ export interface ApplicationRow {
   decided_at: string | null;
   otp_hash: string | null;
   otp_expires: string | null;
+  consent_form_ref: string | null;
+  consent_form_by: string | null;
+  consent_form_at: string | null;
   created_by: string | null;
   created_at: string;
 }
@@ -76,6 +82,7 @@ export interface LoanRow {
   farm_id: string;
   state: string;
   crop: CropKey;
+  companion_crop: CropKey | null;
   principal: number;
   interest: number;
   insurance: number;
@@ -128,7 +135,8 @@ export interface DealerRow {
 }
 
 /** `WHERE col IN (…)` for a list of ids, passed as one JSON parameter. */
-const inList = (col: string) => `${col} IN (SELECT jsonb_array_elements_text(?::jsonb))`;
+/** `col IN (…)` for a list passed as one JSON-array parameter. */
+export const inList = (col: string) => `${col} IN (SELECT jsonb_array_elements_text(?::jsonb))`;
 const uniq = (xs: (string | null | undefined)[]) => [...new Set(xs.filter((x): x is string => !!x))];
 const byKey = <T, K extends keyof T>(rows: T[], key: K) => new Map(rows.map((r) => [r[key] as unknown as string, r]));
 function groupBy<T, K extends keyof T>(rows: T[], key: K) {
@@ -340,6 +348,8 @@ function loanShape(l: LoanRow, rel: Related) {
     state: l.state,
     crop: l.crop,
     cropLabel: getPolicy().crops[l.crop]?.label ?? l.crop,
+    companionCrop: l.companion_crop,
+    companionLabel: l.companion_crop ? (getPolicy().crops[l.companion_crop]?.label ?? l.companion_crop) : null,
     principal: l.principal,
     interest: l.interest,
     insurance: l.insurance,
@@ -394,6 +404,11 @@ function applicationShape(a: ApplicationRow, rel: Related) {
     id: a.id,
     status: a.status,
     seasonYear: a.season_year,
+    crop: a.crop,
+    cropLabel: getPolicy().crops[a.crop]?.label ?? a.crop,
+    companionCrop: a.companion_crop,
+    companionLabel: a.companion_crop ? (getPolicy().crops[a.companion_crop]?.label ?? a.companion_crop) : null,
+    plantingMonth: a.planting_month,
     score: a.score,
     band: a.band,
     decision: a.decision,
@@ -402,6 +417,8 @@ function applicationShape(a: ApplicationRow, rel: Related) {
     officerNote: a.officer_note,
     decidedAt: a.decided_at,
     otpPending: !!a.otp_hash && !!a.otp_expires && a.otp_expires > new Date().toISOString(),
+    // A signed paper consent form an agent captured, waiting for an officer to confirm it.
+    consentForm: a.consent_form_ref ? { ref: a.consent_form_ref, by: a.consent_form_by, at: a.consent_form_at } : null,
     createdAt: a.created_at,
     analysisId: a.analysis_id,
     analysisStatus: analysis?.status ?? null,
@@ -428,7 +445,13 @@ export async function applicationDetail(a: ApplicationRow) {
     "SELECT e.*, p.full_name AS actor_name FROM events e LEFT JOIN profiles p ON p.id = e.actor WHERE e.entity = 'application' AND e.entity_id = ? ORDER BY e.id DESC",
     a.id,
   );
-  return { ...base, assessment: json(a.assessment), events };
+  const formBy = a.consent_form_by ? await one<{ full_name: string }>("SELECT full_name FROM profiles WHERE id = ?", a.consent_form_by) : null;
+  return {
+    ...base,
+    consentForm: base.consentForm ? { ...base.consentForm, byName: formBy?.full_name ?? null } : null,
+    assessment: json(a.assessment),
+    events,
+  };
 }
 
 /* ── Dealers ───────────────────────────────────────────────────────────── */

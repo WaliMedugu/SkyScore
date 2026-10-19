@@ -255,6 +255,20 @@ class _OfferCard extends StatelessWidget {
   const _OfferCard({required this.offer});
   final Json offer;
 
+  static const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+  /// The harvest at the prices when the farmer sells to repay, and what storing it until the best month would add.
+  static String _harvestLine(Json offer) {
+    final sale = asInt(offer['saleMonth']);
+    final best = asInt(offer['bestMonth']);
+    final value = asNum(offer['expectedRevenue']) ?? 0;
+    final bestValue = asNum(offer['bestRevenue']) ?? 0;
+    final share = ((asNum(offer['repaymentToRevenue']) ?? 0) * 100).round();
+    final gain = value > 0 && bestValue > value ? ((bestValue / value - 1) * 100).round() : 0;
+    final line = 'The harvest is worth about ${naira(value)} at ${_months[sale - 1]} prices; repayment is $share% of it.';
+    return gain > 0 ? '$line Stored until ${_months[best - 1]}, it would fetch ${naira(bestValue)} (+$gain%).' : line;
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = ((offer['items'] as List?) ?? const []).cast<Json>();
@@ -287,6 +301,10 @@ class _OfferCard extends StatelessWidget {
           Expanded(child: Text('To repay after harvest', style: SkType.body(color: soft))),
           Text(naira(asNum(offer['totalRepayable'])), style: SkType.bodyStrong(color: Sk.paper)),
         ]),
+        if (asNum(offer['saleMonth']) != null) ...[
+          const SizedBox(height: 10),
+          Text(_harvestLine(offer), style: SkType.small(color: soft)),
+        ],
         const SizedBox(height: 14),
         const SkDotLabel('Tranche 2 is released when the satellites see the crop come up.', maxLines: 3),
       ]),

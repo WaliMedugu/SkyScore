@@ -13,9 +13,13 @@ import 'farmers.dart';
 import 'result.dart';
 
 class AnalysisScreen extends StatefulWidget {
-  const AnalysisScreen({super.key, required this.farm, this.farmerName});
+  const AnalysisScreen({super.key, required this.farm, this.farmerName, this.crop, this.companion});
   final Json farm;
   final String? farmerName;
+
+  /// This season's crop, when it differs from the field's last one, and a legume sown between its rows.
+  final String? crop;
+  final String? companion;
 
   @override
   State<AnalysisScreen> createState() => _AnalysisScreenState();
@@ -58,7 +62,11 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
       _finished = false;
       _error = null;
     });
-    _sub = Api.stream('/applications/stream', {'farmId': widget.farm['id']}).listen(_onEvent, onError: _onError, onDone: _onDone);
+    _sub = Api.stream('/applications/stream', {
+      'farmId': widget.farm['id'],
+      if (widget.crop != null) 'crop': widget.crop,
+      if (widget.companion != null) 'companionCrop': widget.companion,
+    }).listen(_onEvent, onError: _onError, onDone: _onDone);
   }
 
   /// Photos can arrive hundreds a second, so the screen repaints at most every 80 ms.

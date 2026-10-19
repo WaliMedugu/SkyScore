@@ -9,6 +9,7 @@ import {
   AnalysisCreateSchema,
   AnalysisStreamSchema,
   ApplicationCreateSchema,
+  ConsentReturnSchema,
   BvnSchema,
   DealerCreateSchema,
   DealerPatchSchema,
@@ -177,6 +178,16 @@ export const OPS: Op[] = [
     body: AcceptInPersonSchema,
     ok: 201,
   },
+  {
+    method: "post",
+    path: "/api/v1/applications/:id/consent-form",
+    tag: "Applications",
+    summary: "Capture a signed paper consent form",
+    roles: AGENT_OFFICER,
+    body: AcceptInPersonSchema,
+    description: "From a loan officer the loan opens at once (201). From a field agent the form waits for an officer to confirm it (202): whoever captures consent can't also open the loan.",
+  },
+  { method: "post", path: "/api/v1/applications/:id/consent-form/return", tag: "Applications", summary: "Send a consent form back to the field agent", roles: ["officer"], body: ConsentReturnSchema },
   { method: "post", path: "/api/v1/applications/:id/rescore", tag: "Applications", summary: "Re-score with the current policy (or retry a failed analysis)", roles: ["officer"] },
 
   // Loans
@@ -217,6 +228,14 @@ export const OPS: Op[] = [
   // Portfolio
   { method: "get", path: "/api/v1/portfolio/summary", tag: "Portfolio", summary: "Book totals, health, repayment rate and settlement queue", roles: AGENT_OFFICER },
   { method: "get", path: "/api/v1/portfolio/map", tag: "Portfolio", summary: "Every field as GeoJSON with its status colour", roles: AGENT_OFFICER },
+  {
+    method: "get",
+    path: "/api/v1/portfolio/returning",
+    tag: "Portfolio",
+    summary: "Farmers whose last loan has closed: next season and next limit",
+    roles: AGENT_OFFICER,
+    description: "Status READY (can apply), APPLIED (next season's application exists) or OWES (a defaulted loan must be repaid first).",
+  },
   { method: "get", path: "/api/v1/alerts", tag: "Portfolio", summary: "Alerts from monitoring and farmer callback requests", roles: AGENT_OFFICER, query: [["status", "OPEN | ACKNOWLEDGED | RESOLVED"]] },
   { method: "post", path: "/api/v1/alerts/:id/ack", tag: "Portfolio", summary: "Acknowledge an alert", roles: AGENT_OFFICER },
   { method: "get", path: "/api/v1/sms", tag: "Portfolio", summary: "SMS log with delivery status (one-time codes masked)", roles: AGENT_OFFICER, query: [["phone", "Only this number"], ["limit", "Up to 500"]] },

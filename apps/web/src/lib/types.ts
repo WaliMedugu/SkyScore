@@ -99,6 +99,13 @@ export interface Application {
   id: string;
   status: string;
   seasonYear: number;
+  /** This season's crop: a field can be rotated from one season to the next. */
+  crop: string;
+  cropLabel: string;
+  /** A legume sown between the main crop's rows, if any. */
+  companionCrop: string | null;
+  companionLabel: string | null;
+  plantingMonth: number | null;
   score: number | null;
   band: string | null;
   decision: string | null;
@@ -107,6 +114,8 @@ export interface Application {
   officerNote: string | null;
   decidedAt: string | null;
   otpPending: boolean;
+  /** A signed paper consent form an agent captured, waiting for an officer. */
+  consentForm: { ref: string; by: string | null; byName?: string | null; at: string | null } | null;
   createdAt: string;
   analysisId: string | null;
   analysisStatus: string | null;
@@ -191,6 +200,8 @@ export interface Loan {
   state: string;
   crop: string;
   cropLabel: string;
+  companionCrop: string | null;
+  companionLabel: string | null;
   principal: number;
   interest: number;
   insurance: number;
@@ -276,6 +287,10 @@ export interface Summary {
   health: Record<string, number>;
   money: { approved: number; disbursed: number; outstanding: number; repaid: number; insurancePaid: number };
   repaymentRate: number | null;
+  /** Share of closed loans repaid in full by their due date. */
+  onTimeRate: number | null;
+  closedLoans: number;
+  lens: BookLens;
   alertsOpen: number;
   dealers: number;
   settlement: { pending: number; pendingValue: number };
@@ -351,12 +366,55 @@ export interface StaffMember {
   createdAt: string;
 }
 
+export interface GenderGroup {
+  gender: "female" | "male" | "unknown";
+  farmers: number;
+  applications: number;
+  approvalRate: number | null;
+  loans: number;
+  principal: number;
+  averageLoan: number | null;
+  perHectare: number | null;
+  averageHa: number | null;
+  repaymentRate: number | null;
+  onTimeRate: number | null;
+  closedLoans: number;
+}
+
+/** Who the book lends to. The score never uses gender or age; these figures measure the gap. */
+export interface BookLens {
+  gender: GenderGroup[];
+  women: { shareOfFarmers: number | null; shareOfLoans: number | null; shareOfPrincipal: number | null };
+  youth: { maxAge: number; shareOfFarmers: number | null; shareOfBorrowers: number | null };
+}
+
+export interface ReturningFarmer {
+  farmerId: string;
+  name: string;
+  gender: string | null;
+  hub: string | null;
+  farmId: string;
+  farmName: string;
+  areaHa: number;
+  lastLoan: { id: string; state: string; crop: string; principal: number; seasonYear: number; dueDate: string; repaidOn: string | null; onTime: boolean };
+  repaidOnTimeLoans: number;
+  nextSeason: number;
+  nextLimit: number;
+  status: "READY" | "APPLIED" | "OWES";
+  nextApplication: { id: string; status: string } | null;
+}
+
 export interface Stats {
   farmers: number;
   hectares: number;
   loans: number;
   disbursed: number;
   repaymentRate: number | null;
+  onTimeRate: number | null;
+  closedLoans: number;
+  activeLoans: number;
+  womenShareOfLoans: number | null;
+  youthShareOfBorrowers: number | null;
   ghostFarmsBlocked: number;
   averageScore: number | null;
   photosRead: number;
@@ -368,6 +426,20 @@ export interface Stats {
 export interface Meta {
   version: string;
   businessDate: string;
-  ussdCode: string;
-  crops: { key: string; label: string; hausa: string; plantMonth: number; maturityDays: number; items: { key: string; name: string; unit: string; qtyPerHa: number; unitPrice: number; tranche: 1 | 2 }[] }[];
+  /** The operator-issued USSD code, once there is one. */
+  ussdCode: string | null;
+  crops: {
+    key: string;
+    label: string;
+    hausa: string;
+    plantMonth: number;
+    maturityDays: number;
+    yieldT: number;
+    pricePerT: number;
+    /** Farm-gate price each month, January first, as a share of the yearly average. */
+    priceIndex: number[];
+    /** Legumes that can be sown between this crop's rows. */
+    companions: string[];
+    items: { key: string; name: string; unit: string; qtyPerHa: number; unitPrice: number; tranche: 1 | 2 }[];
+  }[];
 }

@@ -2,6 +2,7 @@
 import { randomInt } from "node:crypto";
 import {
   addDays,
+  canIntercrop,
   dealerPaid,
   expectedNdvi,
   feesCharged,
@@ -15,6 +16,7 @@ import {
   voucherCode,
   voucherRedeemed,
   type Assessment,
+  type CropKey,
   type JournalEntry,
   type LoanState,
   type MonitorResult,
@@ -73,19 +75,48 @@ export const decisionDate = (seasonYear: number) => {
   return start < today ? start : today;
 };
 
-/** The season a new application for this field lends in: the next planting of its crop. */
-export const seasonYearFor = (farm: FarmRow) => nextSeasonYear(businessDate(), farm.planting_month ?? getPolicy().crops[farm.crop].plantMonth);
+/** The season a new application lends in: the next planting of the crop chosen for it. */
+export const seasonYearFor = (crop: CropKey, plantingMonth?: number | null) => nextSeasonYear(businessDate(), plantingMonth ?? getPolicy().crops[crop].plantMonth);
+
+/** "maize", or "maize with cowpea" when a legume shares the field. */
+export function cropWords(crop: CropKey, companion?: CropKey | null) {
+  const label = (k: CropKey) => (getPolicy().crops[k]?.label ?? k).toLowerCase();
+  return companion ? `${label(crop)} with ${label(companion)}` : label(crop);
+}
 
 /** A short reference farmers quote when they pay, e.g. SKR-7K3Q-9XPA. */
 const paymentRef = () => voucherCode().replace(/^SKY/, "SKR");
 
 /* ── Applications ──────────────────────────────────────────────────────── */
 
-export async function createApplication(farmId: string, actorId: string, seasonYearIn?: number) {
+export interface ApplicationChoice {
+  seasonYear?: number;
+  /** This season's crop; a field can be rotated from one season to the next. Defaults to the field's last crop. */
+  crop?: CropKey;
+  plantingMonth?: number;
+  /** A legume sown between the main crop's rows. */
+  companionCrop?: CropKey | null;
+}
+
+export async function createApplication(farmId: string, actorId: string, choice: ApplicationChoice = {}) {
   const farm = await getFarm(farmId);
-  const seasonYear = seasonYearIn ?? seasonYearFor(farm);
+  const crops = getPolicy().crops;
+  const crop = choice.crop ?? farm.crop;
+  if (!crops[crop]) throw new ApiError(422, "Choose one of the crops SkyScore finances.");
+  const companion = choice.companionCrop ?? null;
+  if (companion && !canIntercrop(getPolicy(), crop, companion)) {
+    const allowed = (crops[crop].companions ?? []).map((k) => crops[k]?.label.toLowerCase() ?? k);
+    throw new ApiError(422, allowed.length ? `${crops[crop].label} can be intercropped with ${allowed.join(", ")} only.` : `${crops[crop].label} isn't financed with a companion crop.`);
+  }
+  const plantingMonth = choice.plantingMonth ?? (choice.crop && choice.crop !== farm.crop ? null : farm.planting_month);
+  // The evidence model is calibrated on rain-fed crops; irrigated dry-season plots would need their own.
+  if (plantingMonth && (plantingMonth < 4 || plantingMonth > 8)) throw new ApiError(422, "SkyScore finances rain-fed crops planted between April and August.");
+  const seasonYear = choice.seasonYear ?? seasonYearFor(crop, plantingMonth);
   const year = Number(businessDate().slice(0, 4));
   if (seasonYear < year || seasonYear > year + 2) throw new ApiError(422, `Choose a season from ${year} to ${year + 2}.`);
+  // Any loan not yet closed holds the field, including one whose inputs haven't been collected yet.
+  const active = await one<{ id: string; state: string }>("SELECT id, state FROM loans WHERE farm_id = ? AND state NOT IN ('REPAID','DECLINED','EXPIRED') LIMIT 1", farmId);
+  if (active) throw conflict(`This field still has an open loan (${active.state.replace(/_/g, " ").toLowerCase()}). It can be financed again once that loan is repaid.`);
   const open = await one<ApplicationRow>(
     "SELECT * FROM applications WHERE farm_id = ? AND season_year = ? AND status NOT IN ('DECLINED','ERROR') LIMIT 1",
     farmId,
@@ -94,17 +125,31 @@ export async function createApplication(farmId: string, actorId: string, seasonY
   if (open) throw conflict(`This field already has a ${seasonYear} application (${open.status.toLowerCase()}).`);
 
   const appId = id("app");
-  await run(
-    "INSERT INTO applications(id, farm_id, farmer_id, status, season_year, created_by, created_at) VALUES(?,?,?,?,?,?,?)",
-    appId,
-    farmId,
-    farm.farmer_id,
-    "ANALYZING",
-    seasonYear,
-    actorId,
-    now(),
-  );
-  await logEvent("application", appId, "CREATED", `Application for the ${seasonYear} season created for ${farm.name}; reading the satellite history.`, actorId);
+  await tx(async () => {
+    await run(
+      "INSERT INTO applications(id, farm_id, farmer_id, status, season_year, crop, planting_month, companion_crop, created_by, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      appId,
+      farmId,
+      farm.farmer_id,
+      "ANALYZING",
+      seasonYear,
+      crop,
+      plantingMonth,
+      companion,
+      actorId,
+      now(),
+    );
+    // The field's current use, shown on the map; earlier seasons keep their own crop on their application.
+    if (crop !== farm.crop || (plantingMonth ?? null) !== (farm.planting_month ?? null))
+      await run("UPDATE farms SET crop = ?, planting_month = ? WHERE id = ?", crop, plantingMonth, farmId);
+    await logEvent(
+      "application",
+      appId,
+      "CREATED",
+      `Application for ${cropWords(crop, companion)} in the ${seasonYear} season created for ${farm.name}; reading the satellite history.`,
+      actorId,
+    );
+  });
   const job = await startAnalysis({
     polygon: json(farm.polygon)!,
     farmId,
@@ -132,13 +177,13 @@ export async function createApplication(farmId: string, actorId: string, seasonY
 /** Score an application from its finished analysis and set its status. */
 export async function scoreApplication(appId: string, analysisId: string) {
   const app = await getApplication(appId);
-  const farm = await getFarm(app.farm_id);
   const farmer = await getFarmer(app.farmer_id);
   const dto = await analysisDto(analysisId, {
     farmer: farmerProfile(farmer),
     asOf: decisionDate(app.season_year),
-    crop: farm.crop,
-    plantingMonth: farm.planting_month ?? undefined,
+    crop: app.crop,
+    companion: app.companion_crop,
+    plantingMonth: app.planting_month ?? undefined,
     seasonYear: app.season_year,
   });
   if (!dto || !dto.ready) throw new ApiError(503, "Analysis not ready.");
@@ -152,7 +197,7 @@ export async function scoreApplication(appId: string, analysisId: string) {
     clearPhotos: dto.clearPhotos,
     photosFound: dto.photosFound,
   };
-  const crop = getPolicy().crops[farm.crop].label.toLowerCase();
+  const crop = cropWords(app.crop, app.companion_crop);
   await tx(async () => {
     await run(
       "UPDATE applications SET status = ?, analysis_id = ?, score = ?, band = ?, decision = ?, ghost = ?, offer = ?, assessment = ? WHERE id = ?",
@@ -235,7 +280,48 @@ export async function acceptApplication(appId: string, otp: string, actorId: str
 export async function acceptInPerson(appId: string, formRef: string, actorId: string) {
   const app = await getApplication(appId);
   if (app.status !== "APPROVED") throw conflict("Only an approved application can be accepted.");
-  return openLoan(app, actorId, `a signed consent form (${formRef})`);
+  if (app.consent_form_by && app.consent_form_by === actorId) throw conflict("Someone else must confirm a consent form you captured.");
+  return openLoan(app, actorId, `a signed consent form (${formRef.trim()})`);
+}
+
+/**
+ * A field agent captured the farmer's signed paper consent form. A loan officer checks it and opens the
+ * loan (maker–checker): whoever collects the consent can't also open the loan on it.
+ */
+export async function submitConsentForm(appId: string, formRef: string, actorId: string) {
+  const app = await getApplication(appId);
+  if (app.status !== "APPROVED") throw conflict("Only an approved offer can be accepted.");
+  const ref = formRef.trim();
+  const farmer = await getFarmer(app.farmer_id);
+  await tx(async () => {
+    await run("UPDATE applications SET consent_form_ref = ?, consent_form_by = ?, consent_form_at = ? WHERE id = ?", ref, actorId, now(), app.id);
+    if (!(await one("SELECT 1 FROM alerts WHERE type = 'CONSENT' AND status = 'OPEN' AND farm_id = ?", app.farm_id)))
+      await run(
+        "INSERT INTO alerts(id, loan_id, farm_id, type, severity, title, detail, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        id("alr"),
+        null,
+        app.farm_id,
+        "CONSENT",
+        "INFO",
+        "Consent form to confirm",
+        `${farmer.first_name} ${farmer.last_name} signed consent form ${ref}. Check it and open the loan.`,
+        "OPEN",
+        now(),
+      );
+    await logEvent("application", app.id, "CONSENT_FORM_SUBMITTED", `Signed consent form ${ref} captured by the field agent; waiting for a loan officer to confirm it.`, actorId);
+  });
+  return { status: "WAITING_FOR_OFFICER" as const, formRef: ref };
+}
+
+/** An officer sends a consent form back (unsigned, unreadable, wrong person): the agent captures it again. */
+export async function returnConsentForm(appId: string, note: string, actorId: string) {
+  const app = await getApplication(appId);
+  if (!app.consent_form_ref) throw conflict("There is no consent form waiting on this application.");
+  await tx(async () => {
+    await run("UPDATE applications SET consent_form_ref = NULL, consent_form_by = NULL, consent_form_at = NULL WHERE id = ?", app.id);
+    await run("UPDATE alerts SET status = 'RESOLVED' WHERE type = 'CONSENT' AND status = 'OPEN' AND farm_id = ?", app.farm_id);
+    await logEvent("application", app.id, "CONSENT_FORM_RETURNED", `Consent form ${app.consent_form_ref} returned to the field agent: ${note.trim()}`, actorId);
+  });
 }
 
 async function openLoan(app: ApplicationRow, actorId: string, how: string) {
@@ -245,6 +331,7 @@ async function openLoan(app: ApplicationRow, actorId: string, how: string) {
   return tx(async () => {
     const loanId = await createLoan(app, offer, farmer, farm, actorId);
     await run("UPDATE applications SET status = 'ACCEPTED', otp_hash = NULL, otp_expires = NULL WHERE id = ?", app.id);
+    await run("UPDATE alerts SET status = 'RESOLVED' WHERE type = 'CONSENT' AND status = 'OPEN' AND farm_id = ?", app.farm_id);
     await run("UPDATE farmers SET consent_at = COALESCE(consent_at, ?) WHERE id = ?", now(), farmer.id);
     await logEvent("application", app.id, "ACCEPTED", `${farmer.first_name} accepted the offer with ${how}.`, actorId);
     return loanId;
@@ -255,14 +342,16 @@ export async function createLoan(app: ApplicationRow, offer: Offer, farmer: Farm
   const loanId = id("loan");
   const state: LoanState = nextState("OFFERED", "ACCEPT");
   await run(
-    `INSERT INTO loans(id, application_id, farmer_id, farm_id, state, crop, principal, interest, insurance, total, tranche1, tranche2,
-       season_year, planting_date, due_date, payment_ref, health, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO loans(id, application_id, farmer_id, farm_id, state, crop, companion_crop, principal, interest, insurance, total, tranche1, tranche2,
+       season_year, planting_date, due_date, payment_ref, health, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     loanId,
     app.id,
     farmer.id,
     farm.id,
     state,
-    farm.crop,
+    // The crop of the approved offer, which can differ from the field's crop in another season.
+    offer.crop ?? app.crop,
+    offer.companion ?? app.companion_crop ?? null,
     offer.principal,
     offer.interest,
     offer.insurance,

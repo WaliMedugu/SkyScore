@@ -298,6 +298,63 @@ describe("lending on real fields", () => {
     }
   });
 
+  let nextApp: Json;
+  it("finances the same field again next season, rotated to another crop with a legume companion", async () => {
+    setToday("2026-10-20");
+    // Ada repaid on time, so she is back on the list for next season at the next step of the ladder.
+    const ready = await call(officer.token, "GET", "/api/v1/portfolio/returning");
+    const ada1 = ready.data.find((r: Json) => r.farmerId === ada.id);
+    expect(ada1).toMatchObject({ status: "READY", repaidOnTimeLoans: 1, nextLimit: 900_000 });
+    expect(ada1.lastLoan.onTime).toBe(true);
+
+    expect((await call(agent.token, "POST", "/api/v1/applications", { farmId: bidaField.id, seasonYear: 2027, crop: "rice", companionCrop: "cowpea" })).status).toBe(422);
+    const r = await call(agent.token, "POST", "/api/v1/applications/stream", { farmId: bidaField.id, seasonYear: 2027, crop: "sorghum", companionCrop: "cowpea" });
+    expect(r.status, r.text).toBe(200);
+    nextApp = events(r.text).find((e) => e.event === "application")!.data;
+    expect(nextApp).toMatchObject({ seasonYear: 2027, crop: "sorghum", companionCrop: "cowpea" });
+    expect(nextApp.offer.companion).toBe("cowpea");
+    expect(nextApp.offer.items.map((i: Json) => i.key)).toContain("cowpea-seed");
+    expect(nextApp.offer.expectedRevenue).toBeLessThan(nextApp.offer.bestRevenue);
+    expect(nextApp.farm.crop).toBe("sorghum");
+    // Last season's application keeps the crop it was made for.
+    expect((await call(agent.token, "GET", `/api/v1/applications/${app1.id}`)).data.crop).toBe("rice");
+
+    const after = await call(officer.token, "GET", "/api/v1/portfolio/returning");
+    expect(after.data.find((x: Json) => x.farmerId === ada.id)).toMatchObject({ status: "APPLIED", nextApplication: { id: nextApp.id } });
+  });
+
+  it("won't finance a field that still has an open loan", async () => {
+    const bala = (await call(agent.token, "GET", "/api/v1/farmers?q=Bala")).data.items[0];
+    const farm = (await call(agent.token, "GET", `/api/v1/farms?farmerId=${bala.id}`)).data[0];
+    const r = await call(agent.token, "POST", "/api/v1/applications", { farmId: farm.id, seasonYear: 2027 });
+    expect(r.status).toBe(409);
+    expect(r.data.error.message).toMatch(/open loan/);
+  });
+
+  it("takes a paper consent form from the agent for an officer to confirm", async () => {
+    if (nextApp.status === "REVIEW") await call(officer.token, "POST", `/api/v1/applications/${nextApp.id}/decision`, { action: "approve", note: "Agent visited the field." });
+    const sent = await call(agent.token, "POST", `/api/v1/applications/${nextApp.id}/consent-form`, { formRef: "CF-2027-0001" });
+    expect(sent.status, sent.text).toBe(202);
+    expect(sent.data.application.consentForm.ref).toBe("CF-2027-0001");
+    expect(sent.data.application.status).toBe("APPROVED");
+    const waiting = await call(officer.token, "GET", "/api/v1/applications?consent=waiting");
+    expect(waiting.data.map((a: Json) => a.id)).toContain(nextApp.id);
+    const alerts = await call(officer.token, "GET", "/api/v1/alerts?status=OPEN");
+    expect(alerts.data.some((a: Json) => a.type === "CONSENT")).toBe(true);
+
+    const back = await call(officer.token, "POST", `/api/v1/applications/${nextApp.id}/consent-form/return`, { note: "The form isn't signed." });
+    expect(back.data.consentForm).toBeNull();
+    await call(agent.token, "POST", `/api/v1/applications/${nextApp.id}/consent-form`, { formRef: "CF-2027-0002" });
+
+    const open = await call(officer.token, "POST", `/api/v1/applications/${nextApp.id}/consent-form`, { formRef: "CF-2027-0002" });
+    expect(open.status, open.text).toBe(201);
+    expect(open.data.loan).toMatchObject({ crop: "sorghum", companionCrop: "cowpea", state: "ACCEPTED" });
+    const t1Items = open.data.loan.vouchers.find((v: Json) => v.tranche === 1).items.map((i: Json) => i.name).join();
+    expect(t1Items).toMatch(/cowpea/i);
+    const left = await call(officer.token, "GET", "/api/v1/alerts?status=OPEN");
+    expect(left.data.some((a: Json) => a.type === "CONSENT")).toBe(false);
+  });
+
   it("serves farmers over USSD", async () => {
     const ussd = (text: string) =>
       Promise.resolve(
@@ -371,6 +428,23 @@ describe("operations", () => {
     expect(stats.data.fieldsAnalysed).toBe(3);
   });
 
+  it("shows who the book lends to: the gender gap, repayment by gender and youth reach", async () => {
+    await pg.query("UPDATE farmers SET gender = CASE WHEN first_name = 'Ada' THEN 'female' ELSE 'male' END, birth_year = CASE WHEN first_name = 'Ada' THEN 2000 ELSE 1975 END");
+    const s = (await call(officer.token, "GET", "/api/v1/portfolio/summary")).data;
+    // Ada's 2026 rice loan was repaid before its due date; Bala's and Ada's 2027 loans are still running.
+    expect(s).toMatchObject({ closedLoans: 1, repaymentRate: 100, onTimeRate: 100 });
+    const women = s.lens.gender.find((g: Json) => g.gender === "female");
+    const men = s.lens.gender.find((g: Json) => g.gender === "male");
+    expect(women).toMatchObject({ farmers: 1, loans: 2, repaymentRate: 100, onTimeRate: 100 });
+    expect(women.perHectare).toBeGreaterThan(0);
+    expect(men).toMatchObject({ loans: 1, repaymentRate: null });
+    expect(s.lens.women.shareOfLoans).toBe(66.7);
+    expect(s.lens.youth).toMatchObject({ maxAge: 35, shareOfBorrowers: 50 });
+    const stats = (await call(null, "GET", "/api/v1/stats")).data;
+    expect(stats).toMatchObject({ womenShareOfLoans: 66.7, onTimeRate: 100, closedLoans: 1 });
+    expect(JSON.stringify(stats)).not.toMatch(/Ada|Bala|0803/);
+  });
+
   it("says plainly when SMS can't be sent", async () => {
     const { useSmsGateway } = await import("../src/providers/sms.ts");
     const { sms } = await import("./harness.ts");
@@ -379,7 +453,7 @@ describe("operations", () => {
       "INSERT INTO farms(id, farmer_id, name, polygon, polygon_key, area_ha, lng, lat, crop) SELECT 'farm_sms', $1, name, polygon, polygon_key || '-x', area_ha, lng + 1, lat, crop FROM farms LIMIT 1",
       [kemi.id],
     );
-    await pg.query("INSERT INTO applications(id, farm_id, farmer_id, status, season_year, offer) SELECT 'app_sms', 'farm_sms', $1, 'APPROVED', 2026, offer FROM applications WHERE offer IS NOT NULL LIMIT 1", [
+    await pg.query("INSERT INTO applications(id, farm_id, farmer_id, status, season_year, crop, offer) SELECT 'app_sms', 'farm_sms', $1, 'APPROVED', 2026, crop, offer FROM applications WHERE offer IS NOT NULL LIMIT 1", [
       kemi.id,
     ]);
     useSmsGateway(null);

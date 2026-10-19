@@ -4,6 +4,8 @@ import { streamSSE } from "hono/streaming";
 import { requireAuth, requireRole, type AppEnv } from "../auth.ts";
 import { config } from "../config.ts";
 import { all } from "../db.ts";
+import type { CropKey } from "@skyscore/engine";
+import type { z } from "zod";
 import {
   acceptApplication,
   acceptInPerson,
@@ -16,15 +18,35 @@ import {
   recordRepayment,
   redeemVoucher,
   rescoreApplication,
+  returnConsentForm,
   seasonChart,
   sendOtp,
+  submitConsentForm,
+  type ApplicationChoice,
 } from "../lending.ts";
-import { AcceptInPersonSchema, AcceptSchema, ApplicationCreateSchema, DecisionSchema, MonitorSchema, RedeemSchema, RepaySchema } from "../schemas.ts";
+import {
+  AcceptInPersonSchema,
+  AcceptSchema,
+  ApplicationCreateSchema,
+  ConsentReturnSchema,
+  DecisionSchema,
+  MonitorSchema,
+  RedeemSchema,
+  RepaySchema,
+} from "../schemas.ts";
 import { ApiError, body } from "../util.ts";
 import { applicationDetail, applicationDtos, loanDetail, loanDtos, voucherDto, voucherDtos, type ApplicationRow, type LoanRow, type VoucherRow } from "../views.ts";
 import { pipeJob } from "./public.ts";
 
 const STATUS = /^[A-Z_]{3,20}$/;
+
+/** What the applicant chose for this season: crop, planting month and any companion crop. */
+const choiceOf = (b: z.infer<typeof ApplicationCreateSchema>): ApplicationChoice => ({
+  seasonYear: b.seasonYear,
+  crop: b.crop as CropKey | undefined,
+  plantingMonth: b.plantingMonth,
+  companionCrop: (b.companionCrop as CropKey | null | undefined) ?? null,
+});
 
 /* ── Applications ──────────────────────────────────────────────────────── */
 
@@ -40,6 +62,8 @@ applicationRoutes.get("/", async (c) => {
     where.push("status = ?");
     params.push(status);
   }
+  // Paper consent forms captured in the field, waiting for an officer.
+  if (c.req.query("consent") === "waiting") where.push("status = 'APPROVED' AND consent_form_ref IS NOT NULL");
   if (season) {
     where.push("season_year = ?");
     params.push(season);
@@ -50,7 +74,7 @@ applicationRoutes.get("/", async (c) => {
 
 applicationRoutes.post("/", async (c) => {
   const b = await body(c, ApplicationCreateSchema);
-  const { finished, job, ...r } = await createApplication(b.farmId, c.get("user").id, b.seasonYear);
+  const { finished, job, ...r } = await createApplication(b.farmId, c.get("user").id, choiceOf(b));
   // Serverless instances can't keep working after the response, so the request waits for the score.
   if (config.serverless) await finished;
   return c.json({ ...r, jobId: job.id, application: await applicationDetail(await getApplication(r.applicationId)) }, config.serverless ? 201 : 202);
@@ -59,7 +83,7 @@ applicationRoutes.post("/", async (c) => {
 /** Create an application and stream its satellite analysis; the last event carries the scored application. */
 applicationRoutes.post("/stream", async (c) => {
   const b = await body(c, ApplicationCreateSchema);
-  const { job, applicationId } = await createApplication(b.farmId, c.get("user").id, b.seasonYear);
+  const { job, applicationId } = await createApplication(b.farmId, c.get("user").id, choiceOf(b));
   return streamSSE(c, async (stream) => {
     const open = await pipeJob(stream, job);
     if (!open) return;
@@ -88,6 +112,27 @@ applicationRoutes.post("/:id/accept-in-person", requireRole("officer"), async (c
   const { formRef } = await body(c, AcceptInPersonSchema);
   const loanId = await acceptInPerson(c.req.param("id"), formRef, c.get("user").id);
   return c.json(await loanDetail(await getLoan(loanId)), 201);
+});
+
+/**
+ * A signed paper consent form, captured where the farmer signed it. From a loan officer it opens the loan;
+ * from a field agent it waits for an officer to confirm (maker–checker).
+ */
+applicationRoutes.post("/:id/consent-form", async (c) => {
+  const { formRef } = await body(c, AcceptInPersonSchema);
+  const user = c.get("user");
+  if (user.role === "officer" || user.role === "admin") {
+    const loanId = await acceptInPerson(c.req.param("id"), formRef, user.id);
+    return c.json({ status: "ACCEPTED", loan: await loanDetail(await getLoan(loanId)) }, 201);
+  }
+  const r = await submitConsentForm(c.req.param("id"), formRef, user.id);
+  return c.json({ ...r, application: await applicationDetail(await getApplication(c.req.param("id"))) }, 202);
+});
+
+applicationRoutes.post("/:id/consent-form/return", requireRole("officer"), async (c) => {
+  const { note } = await body(c, ConsentReturnSchema);
+  await returnConsentForm(c.req.param("id"), note, c.get("user").id);
+  return c.json(await applicationDetail(await getApplication(c.req.param("id"))));
 });
 
 applicationRoutes.post("/:id/rescore", requireRole("officer"), async (c) => {

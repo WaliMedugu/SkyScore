@@ -66,6 +66,7 @@ export function Loans() {
                   </td>
                   <td>
                     {l.cropLabel}
+                    {l.companionLabel ? ` with ${l.companionLabel.toLowerCase()}` : ""}
                     <div className="label faint">{l.seasonYear} season</div>
                   </td>
                   <td style={{ maxWidth: 320 }}>

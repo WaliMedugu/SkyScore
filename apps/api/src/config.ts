@@ -35,7 +35,8 @@ export const config = {
   cronSecret: env.CRON_SECRET ?? "",
   /** First season year read for a field's history. */
   historyFrom: Number(env.SKYSCORE_HISTORY_FROM ?? 2018),
-  ussdCode: env.SKYSCORE_USSD_CODE ?? "*326*77#",
+  // The service code a telecom operator assigns (through Africa's Talking). Empty until one is issued.
+  ussdCode: (env.SKYSCORE_USSD_CODE ?? "").trim(),
   /** If set, USSD callbacks must carry ?key=<secret> (Africa's Talking callback URL). */
   ussdSecret: env.SKYSCORE_USSD_SECRET ?? "",
   /** Secret mixed into BVN hashes, so a copied table can't be matched against known BVNs. Set once; never change it. */
