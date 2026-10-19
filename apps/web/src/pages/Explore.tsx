@@ -1,13 +1,13 @@
-// Public field explorer: draw any field (or pick a real one) and watch eight years of satellite evidence stream in.
+// Public field explorer: draw any field and watch eight years of satellite evidence stream in.
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router";
+import { Link } from "react-router";
 import type { Polygon } from "@skyscore/engine";
 import { api } from "../lib/api";
 import { ha, naira, pct, words } from "../lib/format";
 import { useAnalysisJob } from "../lib/stream";
-import type { Meta, ShowcaseField } from "../lib/types";
-import { Pill, TopBar, useToast } from "../components/chrome";
+import type { Meta } from "../lib/types";
+import { TopBar, useToast } from "../components/chrome";
 import { MapView, type MapShape } from "../components/MapView";
 import { FactorBars, HistoryChart, ScoreDial, SeasonChips, Timelapse } from "../components/science";
 import { useSession } from "../lib/session";
@@ -23,58 +23,31 @@ const STAGES: Record<string, string> = {
 };
 
 export function Explore() {
-  const [params, setParams] = useSearchParams();
   const toast = useToast();
   const { user } = useSession();
-  const { data: fields = [] } = useQuery({ queryKey: ["showcase"], queryFn: () => api<ShowcaseField[]>("/showcase") });
   const { data: meta } = useQuery({ queryKey: ["meta"], queryFn: () => api<Meta>("/meta") });
   const { state, start, reset } = useAnalysisJob();
   const [drawing, setDrawing] = useState(false);
   const [polygon, setPolygon] = useState<Polygon | null>(null);
-  const [fieldKey, setFieldKey] = useState<string | null>(null);
   const [crop, setCrop] = useState<string>("");
 
-  const picked = fields.find((f) => f.key === fieldKey) ?? null;
   // The stream ends with the scored analysis and an offer for every crop, so switching crops needs no request.
   const result = state.result;
   const offer = result ? (result.offers?.[crop] ?? result.offer) : null;
 
-  const run = (p: Polygon, key: string | null) => {
+  const run = (p: Polygon) => {
     setPolygon(p);
-    setFieldKey(key);
     setDrawing(false);
-    const fieldCrop = key ? (fields.find((f) => f.key === key)?.crop ?? "maize") : "maize";
-    setCrop(fieldCrop);
-    void start(p, { crop: fieldCrop });
+    setCrop("maize");
+    void start(p, { crop: "maize" });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-
-  // ?field=showcase-zaria starts that field straight away.
-  const wanted = params.get("field");
-  useEffect(() => {
-    if (!wanted || !fields.length || state.status !== "idle") return;
-    const f = fields.find((x) => x.key === wanted);
-    if (f) run(f.polygon, f.key);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted, fields.length]);
 
   useEffect(() => {
     if (state.status === "error" && state.error) toast(state.error, true);
   }, [state.status, state.error, toast]);
 
-  const shapes: MapShape[] = useMemo(() => {
-    const out: MapShape[] = [];
-    if (polygon) out.push({ id: "current", polygon, outline: true, tooltip: picked ? picked.place : "Your field" });
-    else
-      for (const f of fields)
-        out.push({
-          id: f.key,
-          polygon: f.polygon,
-          status: f.ghost ? "GHOST" : f.decision === "APPROVE" ? "HEALTHY" : "WATCH",
-          tooltip: `${f.place} · ${f.kind === "control" ? "not a farm" : f.cropLabel} · score ${f.score}`,
-        });
-    return out;
-  }, [polygon, fields, picked]);
+  const shapes: MapShape[] = useMemo(() => (polygon ? [{ id: "current", polygon, outline: true, tooltip: "Your field" }] : []), [polygon]);
 
   const running = state.status === "starting" || state.status === "running";
   const p = state.progress;
@@ -84,8 +57,6 @@ export function Explore() {
   const clearAll = () => {
     reset();
     setPolygon(null);
-    setFieldKey(null);
-    setParams({});
   };
 
   return (
@@ -103,14 +74,10 @@ export function Explore() {
         <div style={{ position: "relative", minHeight: 420 }}>
           <MapView
             shapes={shapes}
-            onSelect={(id) => {
-              const f = fields.find((x) => x.key === id);
-              if (f && !running) run(f.polygon, f.key);
-            }}
             center={[10.2, 7.6]}
             zoom={7}
             drawing={drawing}
-            onDraw={(poly) => run(poly, null)}
+            onDraw={(poly) => run(poly)}
             onCancelDraw={() => setDrawing(false)}
           />
         </div>
@@ -121,25 +88,15 @@ export function Explore() {
               <div className="pad-lg stack gap-16" style={{ borderBottom: "1px solid var(--rule)" }}>
                 <span className="label sq">Field explorer</span>
                 <h1 className="display d-md">Is this a farm? Ask the satellites.</h1>
-                <p className="muted">Draw any field in Nigeria, or pick a real one below. SkyScore reads every photo of it since 2018 and scores it the way the bank would.</p>
+                <p className="muted">Draw any field in Nigeria. SkyScore reads every satellite photo of it since 2018 and scores it the way the bank would.</p>
                 <button className="btn lime" onClick={() => setDrawing(true)}>
                   Draw a field on the map <span className="arrow">→</span>
                 </button>
               </div>
-              {fields.map((f) => (
-                <button key={f.key} onClick={() => run(f.polygon, f.key)} className="row between gap-12 pad" style={{ border: 0, borderBottom: "1px solid var(--rule)", background: "var(--bg)", textAlign: "left", cursor: "pointer" }}>
-                  <div className="stack gap-4">
-                    <span style={{ fontWeight: 500 }}>{f.place}</span>
-                    <span className="label faint">
-                      {f.kind === "control" ? "Not a farm" : f.cropLabel} · {ha(f.areaHa)} · {f.photosFound} photos
-                    </span>
-                  </div>
-                  <span className="row gap-12">
-                    <Pill status={f.ghost ? "GHOST_DECLINED" : f.decision} label={f.ghost ? "ghost" : f.decision === "APPROVE" ? `band ${f.band}` : words(f.decision)} />
-                    <span>→</span>
-                  </span>
-                </button>
-              ))}
+              <div className="pad-lg stack gap-8">
+                <span className="label faint">Try it on</span>
+                <p className="muted" style={{ fontSize: 14 }}>A field you know is farmed every year, then a patch of town or bush: land that has never been farmed is caught as a ghost farm.</p>
+              </div>
             </>
           )}
 
@@ -147,9 +104,9 @@ export function Explore() {
             <div className="pad-lg stack gap-16">
               <span className="label sq">Draw your field</span>
               <h2 className="display d-md">Zoom in on farmland, then tap each corner.</h2>
-              <p className="muted">Fields between 0.05 and 50 hectares, anywhere in Nigeria. Saved demo fields replay instantly; new fields are read live from the Planetary Computer (about a minute).</p>
+              <p className="muted">Fields between 0.05 and 50 hectares, anywhere in Nigeria. A new field takes about a minute to read; one analysed in the last week appears at once.</p>
               <button className="btn ghost" onClick={() => setDrawing(false)}>
-                Back to real fields
+                Cancel
               </button>
             </div>
           )}
@@ -157,7 +114,7 @@ export function Explore() {
           {(running || state.status === "done" || state.status === "error") && (
             <div className="stack">
               <div className="pad-lg stack gap-12" style={{ borderBottom: "1px solid var(--rule)" }}>
-                <span className="label sq">{picked ? `${picked.place}, ${picked.state}` : "Your field"}</span>
+                <span className="label sq">Your field</span>
                 <div className="row gap-16" style={{ alignItems: "baseline" }}>
                   <span className="display d-lg num">{state.observations.length}</span>
                   <span className="label muted">
@@ -196,7 +153,7 @@ export function Explore() {
                   Try another field
                 </button>
                 {result?.ready && user && (user.role === "agent" || user.role === "officer" || user.role === "admin") && (
-                  <Link className="btn small" to={`/console/farmers/new${fieldKey ? `?field=${fieldKey}` : ""}`}>
+                  <Link className="btn small" to="/console/farmers/new">
                     Register this farm <span className="arrow">→</span>
                   </Link>
                 )}
@@ -315,7 +272,7 @@ export function Explore() {
           <section className="ruled">
             <div className="pad-lg stack gap-16">
               <span className="label sq">The field from space, dry season and rainy season each year</span>
-              <Timelapse frames={result.frames} snap={result.snapshotKey} columns={6} />
+              <Timelapse frames={result.frames} columns={6} />
             </div>
           </section>
 
@@ -355,7 +312,7 @@ export function Explore() {
                 ))}
               </ul>
               <span className="label faint">
-                {result.photosFound} photos on record · {result.clearPhotos} clear · {result.radarPasses} radar passes · {result.source === "snapshot" ? "saved snapshot" : "read live"}
+                {result.photosFound} photos on record · {result.clearPhotos} clear · {result.radarPasses} radar passes
               </span>
             </div>
           </section>

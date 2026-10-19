@@ -1,311 +1,417 @@
+// End-to-end API tests on an in-memory Postgres, with real satellite data for three saved fields.
 import { beforeAll, describe, expect, it } from "vitest";
-import { createApp } from "../src/app.ts";
-import { OPS } from "../src/openapi.ts";
-import { snapshots } from "../src/satellite.ts";
-import { seedAll } from "../src/seed/seed.ts";
-import { DEMO_FARMER_USSD_PIN, DEMO_USERS } from "../src/seed/users.ts";
+import { dealer, fields, lastCode, pg, setToday, staff, tokenFor } from "./harness.ts";
 
-const app = createApp();
-type Res = { status: number; data: any; headers: Headers };
+type App = { request: (path: string, init?: RequestInit) => Response | Promise<Response>; routes: { method: string; path: string }[] };
+let app: App;
+let admin: Awaited<ReturnType<typeof staff>>;
+let officer: Awaited<ReturnType<typeof staff>>;
+let agent: Awaited<ReturnType<typeof staff>>;
+let dealerUser: Awaited<ReturnType<typeof staff>>;
+let dealerId: string;
 
-async function req(method: string, path: string, body?: unknown, token?: string): Promise<Res> {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = any;
+async function call(token: string | null, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   const res = await app.request(path, {
     method,
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  let data: unknown = text;
+  let data: Json = text;
   try {
     data = JSON.parse(text);
   } catch {
-    /* plain text */
+    /* not JSON */
   }
-  return { status: res.status, data, headers: res.headers };
+  return { status: res.status, data, text };
 }
 
-const pin = (u: string) => DEMO_USERS.find((x) => x.username === u)!.pin;
-async function login(u: string) {
-  const r = await req("POST", "/api/v1/auth/login", { username: u, pin: pin(u) });
-  expect(r.status).toBe(200);
-  return r.data.token as string;
+/** Server-sent events in a response body. */
+function events(text: string): { event: string; data: Json }[] {
+  return text
+    .split("\n\n")
+    .filter((b) => b.includes("event:"))
+    .map((b) => ({ event: /^event: ?(.*)$/m.exec(b)![1], data: JSON.parse(/^data: ?(.*)$/m.exec(b)?.[1] ?? "null") }));
 }
-async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 30_000): Promise<T> {
-  const t0 = Date.now();
-  for (;;) {
-    const v = await fn();
-    if (ok(v)) return v;
-    if (Date.now() - t0 > ms) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-const ussd = (phone: string, text: string) => req("POST", "/api/v1/ussd", { sessionId: "t1", serviceCode: "*326*77#", phoneNumber: phone, text });
 
-let officer = "";
-let agent = "";
-let dealer = "";
+async function newFarmer(body: Record<string, unknown>) {
+  const r = await call(agent.token, "POST", "/api/v1/farmers", { consent: true, trained: true, cooperative: "Local growers", ...body });
+  expect(r.status, r.text).toBe(201);
+  return r.data.farmer;
+}
+async function newField(farmerId: string, key: string, crop: string) {
+  const r = await call(agent.token, "POST", "/api/v1/farms", { farmerId, polygon: fields[key].polygon, crop, mapMethod: "gps" });
+  expect(r.status, r.text).toBe(201);
+  return r.data.farm;
+}
+async function streamApplication(farmId: string, seasonYear: number) {
+  const r = await call(agent.token, "POST", "/api/v1/applications/stream", { farmId, seasonYear });
+  expect(r.status, r.text).toBe(200);
+  const ev = events(r.text);
+  return { ev, application: ev.find((e) => e.event === "application")?.data };
+}
 
 beforeAll(async () => {
-  expect(snapshots.load()).toBeGreaterThan(10);
-  await seedAll({ reset: true });
-  [officer, agent, dealer] = await Promise.all([login("amina"), login("ibrahim"), login("musa")]);
+  const { createApp } = await import("../src/app.ts");
+  app = createApp() as unknown as App;
+  dealerId = await dealer();
+  admin = await staff("admin");
+  officer = await staff("officer");
+  agent = await staff("agent");
+  dealerUser = await staff("dealer", { dealerId });
 });
 
-describe("system and docs", () => {
-  it("is healthy and describes itself", async () => {
-    const h = await req("GET", "/api/v1/health");
-    expect(h.data.ok).toBe(true);
-    const meta = await req("GET", "/api/v1/meta");
-    expect(meta.data.crops.length).toBeGreaterThanOrEqual(7);
-    expect(meta.data.businessDate).toBe("2025-08-20");
+describe("system", () => {
+  it("is healthy and checks its database", async () => {
+    const r = await call(null, "GET", "/api/v1/health");
+    expect(r.status).toBe(200);
+    expect(r.data).toMatchObject({ ok: true, database: "ok" });
   });
+
   it("documents every endpoint it serves", async () => {
-    const doc = (await req("GET", "/openapi.json")).data;
-    const served = app.routes
-      .filter((r) => r.path.startsWith("/api/v1/") && r.method !== "ALL")
-      .map((r) => `${r.method.toLowerCase()} ${r.path.replace(/:(\w+)/g, "{$1}")}`);
-    const missing = [...new Set(served)].filter((s) => {
-      const [m, p] = s.split(" ");
-      return !doc.paths[p]?.[m];
-    });
-    expect(missing).toEqual([]);
-    expect(Object.keys(doc.paths).length).toBe(new Set(OPS.map((o) => o.path)).size);
+    const { OPS } = await import("../src/openapi.ts");
+    const documented = new Set(OPS.map((o) => `${o.method.toUpperCase()} ${o.path}`));
+    const served = app.routes.filter((r) => r.path.startsWith("/api/v1/") && !r.path.includes("*") && r.method !== "ALL").map((r) => `${r.method} ${r.path.replace(/\/$/, "")}`);
+    expect(served.length).toBeGreaterThan(40);
+    for (const r of served) expect(documented, `${r} is not in the OpenAPI document`).toContain(r);
   });
+
   it("answers unknown API paths with JSON 404", async () => {
-    const r = await req("GET", "/api/v1/nope");
+    const r = await call(null, "GET", "/api/v1/nope");
     expect(r.status).toBe(404);
     expect(r.data.error.message).toBeTruthy();
   });
-});
 
-describe("auth and roles", () => {
-  it("rejects a wrong PIN and locks after five tries", async () => {
-    for (let i = 0; i < 5; i++) expect((await req("POST", "/api/v1/auth/login", { username: "grace", pin: "0000" })).status).toBe(401);
-    expect((await req("POST", "/api/v1/auth/login", { username: "grace", pin: pin("grace") })).status).toBe(429);
-  });
-  it("needs a token, and checks roles", async () => {
-    expect((await req("GET", "/api/v1/farmers")).status).toBe(401);
-    expect((await req("GET", "/api/v1/farmers/")).status).toBe(401);
-    expect((await req("GET", "/api/v1/farmers", undefined, dealer)).status).toBe(403);
-    expect((await req("GET", "/api/v1/farmers", undefined, agent)).status).toBe(200);
-    const me = await req("GET", "/api/v1/me", undefined, dealer);
-    expect(me.data.dealer.name).toBe("Albarka Agro Inputs");
+  it("rejects a boundary outside Nigeria", async () => {
+    const ghana = { type: "Polygon", coordinates: [[[-0.2, 5.6], [-0.19, 5.6], [-0.19, 5.61], [-0.2, 5.61], [-0.2, 5.6]]] };
+    const r = await call(null, "POST", "/api/v1/analyses", { polygon: ghana });
+    expect(r.status).toBe(422);
+    expect(JSON.stringify(r.data)).toContain("outside Nigeria");
   });
 });
 
-describe("seeded bank", () => {
-  it("has a believable portfolio built on real fields", async () => {
-    const s = (await req("GET", "/api/v1/portfolio/summary", undefined, officer)).data;
-    expect(s.farmers).toBeGreaterThanOrEqual(30);
-    expect(s.ghostFarmsBlocked).toBeGreaterThanOrEqual(1);
-    expect(s.applications.byStatus.REVIEW).toBeGreaterThanOrEqual(1);
-    expect(s.loans.total).toBeGreaterThanOrEqual(25);
-    expect(s.repaymentRate).toBe(100);
-    expect(s.money.disbursed).toBeGreaterThan(0);
-    const map = (await req("GET", "/api/v1/portfolio/map", undefined, officer)).data;
-    expect(map.type).toBe("FeatureCollection");
-    expect(map.features.some((f: any) => f.properties.status === "GHOST")).toBe(true);
+describe("sign-in and staff", () => {
+  it("needs a valid session and an active staff profile", async () => {
+    expect((await call(null, "GET", "/api/v1/me")).status).toBe(401);
+    expect((await call("not-a-token", "GET", "/api/v1/me")).status).toBe(401);
+    expect((await call(await tokenFor(crypto.randomUUID()), "GET", "/api/v1/me")).status).toBe(403);
+    expect((await call(await tokenFor(agent.id, { issuer: "https://other.supabase.co/auth/v1" }), "GET", "/api/v1/me")).status).toBe(401);
+    expect((await call(await tokenFor(agent.id, { expiresIn: "-1m" }), "GET", "/api/v1/me")).status).toBe(401);
+    const inactive = await staff("agent", { active: false });
+    expect((await call(inactive.token, "GET", "/api/v1/me")).status).toBe(403);
+    const me = await call(agent.token, "GET", "/api/v1/me");
+    expect(me.status).toBe(200);
+    expect(me.data.user).toMatchObject({ id: agent.id, role: "agent" });
   });
-  it("keeps every loan's ledger balanced with what is owed", async () => {
-    const loans = (await req("GET", "/api/v1/loans", undefined, officer)).data as any[];
-    for (const l of loans.slice(0, 10)) {
-      const d = (await req("GET", `/api/v1/loans/${l.id}`, undefined, officer)).data;
-      for (const e of d.journal) {
-        const dr = e.postings.reduce((a: number, p: any) => a + p.debit, 0);
-        const cr = e.postings.reduce((a: number, p: any) => a + p.credit, 0);
-        expect(dr).toBe(cr);
-      }
-      if (d.state === "REPAID") expect(d.outstanding).toBe(0);
+
+  it("checks roles", async () => {
+    expect((await call(agent.token, "GET", "/api/v1/staff")).status).toBe(403);
+    expect((await call(agent.token, "PATCH", "/api/v1/policy", { lending: { graceDays: 20 } })).status).toBe(403);
+    expect((await call(dealerUser.token, "GET", "/api/v1/farmers")).status).toBe(403);
+    expect((await call(officer.token, "GET", "/api/v1/settlement/payouts")).status).toBe(200);
+  });
+
+  it("lets an admin create staff with a one-time password", async () => {
+    const r = await call(admin.token, "POST", "/api/v1/staff", { email: "Grace.Ayuba@Example.com", fullName: "Grace Ayuba", role: "agent", title: "Field agent, Bida" });
+    expect(r.status, r.text).toBe(201);
+    expect(r.data.temporaryPassword).toMatch(/^[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-\d$/);
+    expect(r.data.staff).toMatchObject({ email: "grace.ayuba@example.com", role: "agent", mustChangePassword: true, active: true });
+    expect((await call(admin.token, "POST", "/api/v1/staff", { email: "grace.ayuba@example.com", fullName: "Again", role: "agent" })).status).toBe(409);
+    expect((await call(admin.token, "POST", "/api/v1/staff", { email: "shop@example.com", fullName: "No Shop", role: "dealer" })).status).toBe(422);
+
+    const id = r.data.staff.id;
+    const token = await tokenFor(id);
+    expect((await call(token, "GET", "/api/v1/me")).data.user.mustChangePassword).toBe(true);
+    expect((await call(token, "POST", "/api/v1/me/password-changed")).status).toBe(200);
+    expect((await call(token, "GET", "/api/v1/me")).data.user.mustChangePassword).toBe(false);
+
+    const promoted = await call(admin.token, "PATCH", `/api/v1/staff/${id}`, { role: "officer" });
+    expect(promoted.data.role).toBe("officer");
+    const reset = await call(admin.token, "POST", `/api/v1/staff/${id}/reset-password`);
+    expect(reset.data.staff.mustChangePassword).toBe(true);
+    expect(reset.data.temporaryPassword).not.toBe(r.data.temporaryPassword);
+    expect((await call(admin.token, "PATCH", `/api/v1/staff/${admin.id}`, { active: false })).status).toBe(409);
+    const off = await call(admin.token, "PATCH", `/api/v1/staff/${id}`, { active: false });
+    expect(off.data.active).toBe(false);
+    expect((await call(token, "GET", "/api/v1/me")).status).toBe(403);
+  });
+});
+
+describe("lending on real fields", () => {
+  let ada: Json;
+  let bidaField: Json;
+  let app1: Json;
+  let loan: Json;
+
+  it("registers a farmer with consent and checks the BVN", async () => {
+    ada = await newFarmer({ firstName: "Ada", lastName: "Musa", phone: "08033445566", bvn: "22144556677" });
+    expect(ada).toMatchObject({ bvnVerified: true, bvnMasked: "•••••••6677", trained: true });
+    const row = (await pg.query<{ bvn_hash: string }>("SELECT bvn_hash FROM farmers WHERE id = $1", [ada.id])).rows[0];
+    expect(row.bvn_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(row)).not.toContain("22144556677");
+
+    expect((await call(agent.token, "POST", "/api/v1/farmers", { firstName: "Ada", lastName: "Musa", phone: "08033445566", consent: true })).status).toBe(409);
+    expect((await call(agent.token, "POST", "/api/v1/farmers", { firstName: "Bello", lastName: "Sani", phone: "08033445567", bvn: "22144556677", consent: true })).status).toBe(409);
+    expect((await call(agent.token, "POST", "/api/v1/farmers", { firstName: "No", lastName: "Consent", phone: "08033445568" })).status).toBe(422);
+    const mismatch = await newFarmer({ firstName: "Uche", lastName: "Obi", phone: "08033445569", bvn: "22144556000" });
+    expect(mismatch.bvnVerified).toBe(false);
+  });
+
+  it("maps the field and refuses an overlapping boundary", async () => {
+    bidaField = await newField(ada.id, "showcase-bida", "rice");
+    expect(bidaField.areaHa).toBeGreaterThan(0.1);
+    const again = await call(agent.token, "POST", "/api/v1/farms", { farmerId: ada.id, polygon: fields["showcase-bida"].polygon, crop: "rice" });
+    expect(again.status).toBe(409);
+  });
+
+  it("scores an application from space in one streamed request", async () => {
+    setToday("2026-05-20");
+    const { ev, application } = await streamApplication(bidaField.id, 2026);
+    expect(ev.filter((e) => e.event === "observation").length).toBeGreaterThan(50);
+    expect(ev.some((e) => e.event === "done")).toBe(true);
+    expect(application.status).toBe("APPROVED");
+    expect(application.score).toBeGreaterThanOrEqual(65);
+    expect(application.offer.eligible).toBe(true);
+    expect(application.assessment.seasons.length).toBeGreaterThan(5);
+    app1 = application;
+    const dup = await call(agent.token, "POST", "/api/v1/applications/stream", { farmId: bidaField.id, seasonYear: 2026 });
+    expect(dup.status).toBe(409);
+  });
+
+  it("declines land that has never been farmed", async () => {
+    const town = await newFarmer({ firstName: "Musa", lastName: "Garba", phone: "08033445570", bvn: "22144556678" });
+    const field = await newField(town.id, "control-gwagwalada-town", "maize");
+    const { application } = await streamApplication(field.id, 2026);
+    expect(application).toMatchObject({ status: "DECLINED", ghost: true });
+    expect(application.score).toBeLessThanOrEqual(15);
+    const approve = await call(officer.token, "POST", `/api/v1/applications/${application.id}/decision`, { action: "approve" });
+    expect(approve.status).toBe(409);
+  });
+
+  it("only an officer can decide", async () => {
+    expect((await call(agent.token, "POST", `/api/v1/applications/${app1.id}/decision`, { action: "decline" })).status).toBe(403);
+  });
+
+  it("accepts with the code texted to the farmer and issues vouchers", async () => {
+    const otp = await call(agent.token, "POST", `/api/v1/applications/${app1.id}/otp`);
+    expect(otp.status, otp.text).toBe(200);
+    expect(otp.data).toEqual({ sent: true, to: "0803•••566" });
+    const code = lastCode("08033445566");
+    expect(code).toMatch(/^\d{6}$/);
+    const logged = (await pg.query<{ body: string; status: string }>("SELECT body, status FROM sms WHERE kind = 'OTP' ORDER BY id DESC LIMIT 1")).rows[0];
+    expect(logged.status).toBe("SENT");
+    expect(logged.body).not.toContain(code!);
+    expect(logged.body).toContain("••••••");
+
+    expect((await call(agent.token, "POST", `/api/v1/applications/${app1.id}/accept`, { otp: code === "000000" ? "111111" : "000000" })).status).toBe(422);
+    const r = await call(agent.token, "POST", `/api/v1/applications/${app1.id}/accept`, { otp: code });
+    expect(r.status, r.text).toBe(201);
+    loan = r.data;
+    expect(loan.state).toBe("ACCEPTED");
+    expect(loan.paymentRef).toMatch(/^SKR-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(loan.vouchers.map((v: Json) => [v.tranche, v.status])).toEqual([
+      [1, "ISSUED"],
+      [2, "HELD"],
+    ]);
+  });
+
+  it("records consent signed in person (officers only)", async () => {
+    const bala = await newFarmer({ firstName: "Bala", lastName: "Yusuf", phone: "08033445571", bvn: "22144556679" });
+    const field = await newField(bala.id, "showcase-kachia", "maize");
+    const { application } = await streamApplication(field.id, 2026);
+    expect(application.status).toBe("APPROVED");
+    expect((await call(agent.token, "POST", `/api/v1/applications/${application.id}/accept-in-person`, { formRef: "CF-2026-0001" })).status).toBe(403);
+    const r = await call(officer.token, "POST", `/api/v1/applications/${application.id}/accept-in-person`, { formRef: "CF-2026-0001" });
+    expect(r.status, r.text).toBe(201);
+    expect(r.data.events.some((e: Json) => /signed consent form \(CF-2026-0001\)/.test(e.message))).toBe(true);
+  });
+
+  let payoutId = "";
+  it("lets the dealer hand over inputs once and queues the bank payment", async () => {
+    const t1 = loan.vouchers[0].code;
+    const t2 = loan.vouchers[1].code;
+    const r = await call(dealerUser.token, "POST", `/api/v1/vouchers/${t1}/redeem`, {});
+    expect(r.status, r.text).toBe(200);
+    expect(r.data.payout.status).toBe("PENDING");
+    payoutId = r.data.payout.id;
+    expect((await call(dealerUser.token, "POST", `/api/v1/vouchers/${t1}/redeem`, {})).status).toBe(409);
+    expect((await call(dealerUser.token, "POST", `/api/v1/vouchers/${t2}/redeem`, {})).status).toBe(409);
+    const l = await call(agent.token, "GET", `/api/v1/loans/${loan.id}`);
+    expect(l.data.state).toBe("ACTIVE");
+    expect(l.data.disbursed).toBe(loan.vouchers[0].amount);
+    expect(l.data.outstanding).toBe(loan.vouchers[0].amount + loan.interest + loan.insurance);
+  });
+
+  it("settles a dealer payment with the bank's reference", async () => {
+    const pending = await call(officer.token, "GET", "/api/v1/settlement/payouts?status=PENDING");
+    expect(pending.data.map((p: Json) => p.id)).toContain(payoutId);
+    const csv = await call(officer.token, "GET", "/api/v1/settlement/payouts.csv");
+    expect(csv.text.split("\n")[0]).toContain("instruction_id");
+    expect(csv.text).toContain(payoutId);
+    expect((await call(officer.token, "POST", `/api/v1/settlement/payouts/${payoutId}`, { outcome: "SETTLED" })).status).toBe(422);
+    const done = await call(officer.token, "POST", `/api/v1/settlement/payouts/${payoutId}`, { outcome: "SETTLED", bankReference: "FT26290ABCD" });
+    expect(done.data).toMatchObject({ status: "SETTLED", bank_reference: "FT26290ABCD" });
+    expect((await call(officer.token, "POST", `/api/v1/settlement/payouts/${payoutId}`, { outcome: "SETTLED", bankReference: "again" })).status).toBe(409);
+    const l = await call(agent.token, "GET", `/api/v1/loans/${loan.id}`);
+    expect(l.data.journal.map((j: Json) => j.kind)).toContain("DEALER_PAID");
+    expect(l.data.vouchers[0].settledAt).toBeTruthy();
+  });
+
+  it("checks the crop from space and acts on what it sees", async () => {
+    setToday("2026-09-15");
+    const r = await call(agent.token, "POST", `/api/v1/loans/${loan.id}/monitor`, {});
+    expect(r.status, r.text).toBe(200);
+    const m = r.data.monitor;
+    expect(m.asOf).toBe("2026-09-15");
+    expect(["HEALTHY", "WATCH", "STRESS", "FLOOD", "NO_DATA"]).toContain(m.health);
+    const t2 = r.data.vouchers.find((v: Json) => v.tranche === 2);
+    // Tranche 2 is released exactly when the satellites confirm the crop.
+    expect(t2.status).toBe(m.trancheAction === "RELEASE" ? "ISSUED" : "HELD");
+    expect(r.data.season.observed.length).toBeGreaterThan(0);
+  });
+
+  it("takes repayments recorded with the bank's reference", async () => {
+    setToday("2026-10-01");
+    const before = await call(agent.token, "GET", `/api/v1/loans/${loan.id}`);
+    const owed = before.data.outstanding;
+    expect((await call(agent.token, "POST", `/api/v1/loans/${loan.id}/repayments`, { amount: 1000, channel: "BRANCH", bankReference: "TELLER-1" })).status).toBe(403);
+    const part = await call(officer.token, "POST", `/api/v1/loans/${loan.id}/repayments`, { amount: 50_000, channel: "BRANCH", bankReference: "TELLER-1" });
+    expect(part.status, part.text).toBe(201);
+    expect(part.data.outstanding).toBe(owed - 50_000);
+    expect((await call(officer.token, "POST", `/api/v1/loans/${loan.id}/repayments`, { amount: 1000, channel: "BRANCH", bankReference: "TELLER-1" })).status).toBe(409);
+    expect((await call(officer.token, "POST", `/api/v1/loans/${loan.id}/repayments`, { amount: owed, channel: "TRANSFER", bankReference: "FT-TOO-MUCH" })).status).toBe(422);
+    const rest = await call(officer.token, "POST", `/api/v1/loans/${loan.id}/repayments`, { amount: owed - 50_000, channel: "TRANSFER", bankReference: "FT26300XYZ" });
+    expect(rest.data).toMatchObject({ outstanding: 0, state: "REPAID" });
+    const farmer = await call(agent.token, "GET", `/api/v1/farmers/${ada.id}`);
+    expect(farmer.data.priorOnTimeLoans).toBe(1);
+  });
+
+  it("keeps every journal entry balanced", async () => {
+    const rows = (await pg.query<{ postings: { debit: number; credit: number }[] }>("SELECT postings FROM journal")).rows;
+    expect(rows.length).toBeGreaterThan(3);
+    for (const r of rows) {
+      const d = r.postings.reduce((a, p) => a + p.debit, 0);
+      const c = r.postings.reduce((a, p) => a + p.credit, 0);
+      expect(Math.round(d * 100)).toBe(Math.round(c * 100));
     }
+  });
+
+  it("serves farmers over USSD", async () => {
+    const ussd = (text: string) =>
+      Promise.resolve(
+        app.request("/api/v1/ussd", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ sessionId: "AT1", serviceCode: "*326*77#", phoneNumber: "+2348033445571", text }),
+        }),
+      ).then((r) => r.text());
+    expect(await ussd("")).toMatch(/^CON SkyScore/);
+    expect(await ussd("1")).toMatch(/^END Maize input loan/);
+    expect(await ussd("2")).toMatch(/reference SKR-[A-Z0-9]{4}-[A-Z0-9]{4}/);
+    expect(await ussd("5")).toMatch(/call you back/);
+    const alerts = await call(agent.token, "GET", "/api/v1/alerts?status=OPEN");
+    expect(alerts.data.some((a: Json) => a.type === "CALLBACK" && a.farmerName === "Bala Yusuf")).toBe(true);
+    const stranger = await app.request("/api/v1/ussd", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "AT2", phoneNumber: "+2348099999999", text: "" }),
+    });
+    expect(await stranger.text()).toMatch(/^END This number isn't registered/);
+  });
+});
+
+describe("operations", () => {
+  it("validates and versions credit policy changes", async () => {
+    const bad = await call(officer.token, "PATCH", "/api/v1/policy", { score: { weights: { history: 90 } } });
+    expect(bad.status).toBe(422);
+    const ok = await call(officer.token, "PATCH", "/api/v1/policy", { lending: { graceDays: 20 } });
+    expect(ok.status, ok.text).toBe(200);
+    expect(ok.data.lending.graceDays).toBe(20);
+    const v = ok.data.version;
+    const versions = await call(officer.token, "GET", "/api/v1/policy/versions");
+    expect(versions.data[0].version).toBe(v);
+    const reset = await call(officer.token, "POST", "/api/v1/policy/reset");
+    expect(reset.data.version).toBe(v + 1);
+    expect(reset.data.lending.graceDays).toBe(15);
+  });
+
+  it("registers and updates agro-dealers", async () => {
+    const r = await call(officer.token, "POST", "/api/v1/dealers", { name: "Kuje Agro Hub", state: "FCT", bankName: "Ecobank", accountNo: "0987654321", accountName: "Kuje Agro Hub Ltd" });
+    expect(r.status, r.text).toBe(201);
+    expect(r.data.accountNoMasked).toBe("••••••4321");
+    const off = await call(officer.token, "PATCH", `/api/v1/dealers/${r.data.id}`, { active: false });
+    expect(off.data.active).toBe(false);
+    expect((await call(agent.token, "POST", "/api/v1/dealers", { name: "Nope" })).status).toBe(403);
+  });
+
+  it("runs the daily checks only with the cron secret", async () => {
+    expect((await call(null, "GET", "/api/v1/cron/daily")).status).toBe(401);
+    expect((await call("wrong", "GET", "/api/v1/cron/daily")).status).toBe(401);
+    await pg.query(
+      "INSERT INTO vouchers(code, loan_id, tranche, amount, items, status, issued_at, expires_at) SELECT 'SKV-OLD', id, 2, 1000, '[]', 'ISSUED', now(), '2026-01-01' FROM loans LIMIT 1",
+    );
+    const r = await call("test-cron-secret", "GET", "/api/v1/cron/daily");
+    expect(r.status, r.text).toBe(200);
+    expect(r.data).toHaveProperty("checked");
+    expect(r.data.expired).toBeGreaterThanOrEqual(1);
+    expect((await pg.query<{ status: string }>("SELECT status FROM vouchers WHERE code = 'SKV-OLD'")).rows[0].status).toBe("EXPIRED");
+    expect((await pg.query("SELECT 1 FROM vouchers WHERE status = 'ISSUED' AND expires_at < $1", [r.data.date])).rows).toHaveLength(0);
+  });
+
+  it("reports the portfolio from the ledger", async () => {
+    const s = await call(officer.token, "GET", "/api/v1/portfolio/summary");
+    expect(s.data.farmers).toBe(4);
+    expect(s.data.ghostFarmsBlocked).toBe(1);
+    expect(s.data.money.repaid).toBeGreaterThan(0);
+    const map = await call(officer.token, "GET", "/api/v1/portfolio/map");
+    expect(map.data.features.some((f: Json) => f.properties.status === "GHOST")).toBe(true);
+    const stats = await call(null, "GET", "/api/v1/stats");
+    expect(stats.data.fieldsAnalysed).toBe(3);
+  });
+
+  it("says plainly when SMS can't be sent", async () => {
+    const { useSmsGateway } = await import("../src/providers/sms.ts");
+    const { sms } = await import("./harness.ts");
+    const kemi = await newFarmer({ firstName: "Kemi", lastName: "Ade", phone: "08033445572", bvn: "22144556680" });
+    await pg.query(
+      "INSERT INTO farms(id, farmer_id, name, polygon, polygon_key, area_ha, lng, lat, crop) SELECT 'farm_sms', $1, name, polygon, polygon_key || '-x', area_ha, lng + 1, lat, crop FROM farms LIMIT 1",
+      [kemi.id],
+    );
+    await pg.query("INSERT INTO applications(id, farm_id, farmer_id, status, season_year, offer) SELECT 'app_sms', 'farm_sms', $1, 'APPROVED', 2026, offer FROM applications WHERE offer IS NOT NULL LIMIT 1", [
+      kemi.id,
+    ]);
+    useSmsGateway(null);
+    try {
+      const r = await call(agent.token, "POST", "/api/v1/applications/app_sms/otp");
+      expect(r.status).toBe(503);
+      expect(r.data.error.message).toMatch(/SMS isn't configured/);
+    } finally {
+      useSmsGateway({ name: "test", send: async (to, body) => (sms.push({ to, body }), { provider: "test", messageId: "x" }) });
+    }
+  });
+
+  it("sends no SMS to a farmer who switched it off", async () => {
+    const farmerId = (await pg.query<{ farmer_id: string }>("SELECT farmer_id FROM applications WHERE id = 'app_sms'")).rows[0].farmer_id;
+    const off = await call(agent.token, "POST", `/api/v1/farmers/${farmerId}/sms`, { on: false });
+    expect(off.data.farmer.smsOk).toBe(false);
+    const r = await call(agent.token, "POST", "/api/v1/applications/app_sms/otp");
+    expect(r.status).toBe(409);
+    expect(r.data.error.message).toMatch(/switched off/);
+    await call(agent.token, "POST", `/api/v1/farmers/${farmerId}/sms`, { on: true });
+    expect((await call(agent.token, "POST", "/api/v1/applications/app_sms/otp")).status).toBe(200);
   });
 });
 
 describe("public explorer", () => {
-  it("lists the real showcase fields and catches the ghost farms", async () => {
-    const s = (await req("GET", "/api/v1/showcase")).data as any[];
-    expect(s.filter((x) => x.kind === "showcase").every((x) => !x.ghost && x.decision === "APPROVE")).toBe(true);
-    const controls = s.filter((x) => x.kind === "control");
-    expect(controls.every((x) => x.decision !== "APPROVE")).toBe(true);
-    expect(controls.filter((x) => x.ghost).length).toBeGreaterThanOrEqual(2);
-  });
-  it("analyses a field and streams every photo", async () => {
-    const field = snapshots.get("showcase-zaria")!;
-    const start = await req("POST", "/api/v1/analyses", { polygon: field.polygon });
-    expect(start.status).toBe(202);
-    const res = await app.request(`/api/v1/jobs/${start.data.jobId}/events`);
-    expect(res.headers.get("content-type")).toMatch(/text\/event-stream/);
-    const stream = await res.text();
-    expect(stream).toMatch(/event: observation/);
-    expect(stream).toMatch(/event: done/);
-    const a = (await req("GET", `/api/v1/analyses/${start.data.analysisId}`)).data;
-    expect(a.ready).toBe(true);
-    expect(a.score.band).toBe("A");
-    expect(a.seasons.length).toBeGreaterThanOrEqual(6);
-    expect(a.frames.length).toBeGreaterThan(4);
-    const f = a.frames[0];
-    const img = await app.request(`/api/v1/scenes/${f.sceneId}/image?bbox=${f.bbox.join(",")}&kind=rgb&snap=showcase-zaria`);
-    expect(img.status).toBe(200);
-    expect(img.headers.get("content-type")).toBe("image/png");
-  });
-  it("analyses a field in one streamed request, ending with the result and an offer per crop", async () => {
-    const field = snapshots.get("showcase-kachia")!;
-    const res = await app.request("/api/v1/analyses/stream", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ polygon: field.polygon, crop: "maize" }),
-    });
-    expect(res.headers.get("content-type")).toMatch(/text\/event-stream/);
-    const text = await res.text();
-    expect(text).toMatch(/event: observation/);
-    const data = text.split("event: result\n")[1]?.split("\n").find((l) => l.startsWith("data: "));
-    const result = JSON.parse(data!.slice(6));
-    expect(result.score.band).toBe("A");
-    expect(result.offers.maize.eligible).toBe(true);
-    expect(Object.keys(result.offers).length).toBeGreaterThanOrEqual(7);
-  });
-  it("rejects a boundary outside Nigeria", async () => {
-    const r = await req("POST", "/api/v1/analyses", {
-      polygon: { type: "Polygon", coordinates: [[[-0.12, 51.5], [-0.11, 51.5], [-0.11, 51.51], [-0.12, 51.51], [-0.12, 51.5]]] },
-    });
-    expect(r.status).toBe(422);
-  });
-  it("fails gracefully offline for a field it has never seen", async () => {
-    const r = await req("POST", "/api/v1/analyses", {
-      polygon: { type: "Polygon", coordinates: [[[7.4, 9.1], [7.401, 9.1], [7.401, 9.101], [7.4, 9.101], [7.4, 9.1]]] },
-    });
-    const job = await until(() => req("GET", `/api/v1/jobs/${r.data.jobId}`), (x) => x.data.status !== "running");
-    expect(job.data.status).toBe("error");
-  });
-});
-
-describe("a farmer's loan, end to end", () => {
-  let farmerId = "";
-  let farmId = "";
-  let appId = "";
-  let loan: any;
-  const phone = "08099887766";
-  const kuje = () => snapshots.get("showcase-kuje")!;
-
-  it("registers a farmer with consent and a BVN check", async () => {
-    const bad = await req("POST", "/api/v1/farmers", { firstName: "Amaka", lastName: "Obi", phone, consent: false }, agent);
-    expect(bad.status).toBe(422);
-    const r = await req(
-      "POST",
-      "/api/v1/farmers",
-      { firstName: "Amaka", lastName: "Obi", phone, gender: "female", birthYear: 2002, bvn: "22198765432", hub: "Kuje Agripreneur Hub", trained: true, cooperative: "Kuje Youth Agro Cooperative", consent: true },
-      agent,
-    );
-    expect(r.status).toBe(201);
-    expect(r.data.bvn.verified).toBe(true);
-    farmerId = r.data.farmer.id;
-    expect((await req("POST", "/api/v1/farmers", { firstName: "A", lastName: "B", phone, consent: true }, agent)).status).toBe(422);
-    expect((await req("POST", "/api/v1/farmers", { firstName: "Ama", lastName: "Obi", phone, consent: true }, agent)).status).toBe(409);
-  });
-
-  it("maps the field and refuses to register it twice", async () => {
-    const r = await req("POST", "/api/v1/farms", { farmerId, polygon: kuje().polygon, crop: "maize", tenure: "family", mapMethod: "gps" }, agent);
-    expect(r.status).toBe(201);
-    farmId = r.data.farm.id;
-    expect(r.data.farm.snapshotKey).toBe("showcase-kuje");
-    const again = await req("POST", "/api/v1/farms", { farmerId, polygon: kuje().polygon, crop: "maize" }, agent);
-    expect(again.status).toBe(409);
-  });
-
-  it("scores the application from space and approves it", async () => {
-    const r = await req("POST", "/api/v1/applications", { farmId }, agent);
-    expect(r.status).toBe(202);
-    appId = r.data.applicationId;
-    const app2 = await until(() => req("GET", `/api/v1/applications/${appId}`, undefined, agent), (x) => x.data.status !== "ANALYZING");
-    expect(app2.data.status).toBe("APPROVED");
-    expect(app2.data.offer.eligible).toBe(true);
-    expect(app2.data.assessment.score.factors).toHaveLength(6);
-    expect((await req("POST", "/api/v1/applications", { farmId }, agent)).status).toBe(409);
-  });
-
-  it("only an officer can override decisions", async () => {
-    expect((await req("POST", `/api/v1/applications/${appId}/decision`, { action: "decline" }, agent)).status).toBe(403);
-  });
-
-  it("accepts with the farmer's one-time code and issues vouchers", async () => {
-    const otp = await req("POST", `/api/v1/applications/${appId}/otp`, undefined, agent);
-    expect(otp.data.sandboxOtp).toMatch(/^\d{6}$/);
-    const wrong = await req("POST", `/api/v1/applications/${appId}/accept`, { otp: otp.data.sandboxOtp === "111111" ? "222222" : "111111" }, agent);
-    expect(wrong.status).toBe(422);
-    const ok = await req("POST", `/api/v1/applications/${appId}/accept`, { otp: otp.data.sandboxOtp }, agent);
-    expect(ok.status).toBe(201);
-    loan = ok.data;
-    expect(loan.state).toBe("ACCEPTED");
-    expect(loan.vouchers.map((v: any) => v.status)).toEqual(["ISSUED", "HELD"]);
-  });
-
-  it("lets the dealer hand over inputs once, and pays the dealer", async () => {
-    const t1 = loan.vouchers[0].code;
-    const look = await req("GET", `/api/v1/vouchers/${t1}`, undefined, dealer);
-    expect(look.data.farmerName).toBe("Amaka Obi");
-    const before = (await req("GET", "/api/v1/me", undefined, dealer)).data.dealer.balance;
-    const r = await req("POST", `/api/v1/vouchers/${t1}/redeem`, {}, dealer);
-    expect(r.status).toBe(200);
-    const after = (await req("GET", "/api/v1/me", undefined, dealer)).data.dealer.balance;
-    expect(after - before).toBe(loan.vouchers[0].amount);
-    expect((await req("POST", `/api/v1/vouchers/${t1}/redeem`, {}, dealer)).status).toBe(409);
-    expect((await req("POST", `/api/v1/vouchers/${loan.vouchers[1].code}/redeem`, {}, dealer)).status).toBe(409);
-    expect((await req("POST", `/api/v1/vouchers/${t1}/redeem`, {}, agent)).status).toBe(403);
-  });
-
-  it("watches the crop from space through the season", async () => {
-    const m = await req("POST", `/api/v1/loans/${loan.id}/monitor`, { asOf: "2025-08-20" }, officer);
-    expect(m.status).toBe(200);
-    expect(m.data.monitor.asOf).toBe("2025-08-20");
-    expect(["HEALTHY", "WATCH", "STRESS", "FLOOD", "NO_DATA"]).toContain(m.data.health);
-    expect(m.data.season.observed.length).toBeGreaterThan(5);
-    expect(m.data.season.expected.length).toBeGreaterThan(10);
-  });
-
-  it("takes a repayment over USSD with the farmer's PIN", async () => {
-    expect((await req("POST", `/api/v1/farmers/${farmerId}/ussd-pin`, { pin: DEMO_FARMER_USSD_PIN }, agent)).status).toBe(200);
-    expect((await req("POST", "/api/v1/sandbox/deposit", { farmerId, amount: 50_000, memo: "Maize sale" }, agent)).status).toBe(200);
-    expect((await ussd(phone, "")).data).toMatch(/^CON .*1\. My loan/s);
-    expect((await ussd(phone, "1")).data).toMatch(/^END .*Owed/s);
-    expect((await ussd(phone, "2*5000")).data).toMatch(/PIN/);
-    expect((await ussd(phone, "2*5000*9999")).data).toMatch(/Wrong PIN/);
-    expect((await ussd(phone, `2*5000*${DEMO_FARMER_USSD_PIN}`)).data).toMatch(/^END Paid N5,000/);
-    const l = (await req("GET", `/api/v1/loans/${loan.id}`, undefined, officer)).data;
-    expect(l.repaid).toBe(5000);
-    expect((await ussd("08011112222", "")).data).toMatch(/^END .*isn't registered/);
-  });
-});
-
-describe("ghost farms", () => {
-  it("declines an application on land that has never been farmed", async () => {
-    const f = await req("POST", "/api/v1/farmers", { firstName: "Tobi", lastName: "Ade", phone: "08055554444", bvn: "22111222333", consent: true }, agent);
-    const town = snapshots.get("control-gwagwalada-town")!;
-    const farm = await req("POST", "/api/v1/farms", { farmerId: f.data.farmer.id, polygon: town.polygon, crop: "maize" }, agent);
-    expect(farm.status).toBe(201);
-    const a = await req("POST", "/api/v1/applications", { farmId: farm.data.farm.id }, agent);
-    const done = await until(() => req("GET", `/api/v1/applications/${a.data.applicationId}`, undefined, agent), (x) => x.data.status !== "ANALYZING");
-    expect(done.data.status).toBe("DECLINED");
-    expect(done.data.ghost).toBe(true);
-    expect((await req("POST", `/api/v1/applications/${a.data.applicationId}/decision`, { action: "approve" }, officer)).status).toBe(409);
-  });
-});
-
-describe("credit policy and season replay", () => {
-  it("validates policy changes", async () => {
-    const bad = await req("PATCH", "/api/v1/policy", { score: { weights: { history: 50 } } }, officer);
-    expect(bad.status).toBe(422);
-    expect((await req("PATCH", "/api/v1/policy", { lending: { interestFlat: 0.05 } }, agent)).status).toBe(403);
-    const ok = await req("PATCH", "/api/v1/policy", { lending: { interestFlat: 0.05 } }, officer);
-    expect(ok.status).toBe(200);
-    expect(ok.data.lending.interestFlat).toBe(0.05);
-    expect(ok.data.version).toBe(2);
-    expect((await req("POST", "/api/v1/policy/reset", undefined, officer)).data.lending.interestFlat).toBe(0.06);
-  });
-  it("replays the season and re-checks every loan from space", async () => {
-    const r = await req("POST", "/api/v1/demo/replay", { date: "2025-09-30" }, officer);
-    expect(r.status).toBe(200);
-    expect(r.data.checked).toBeGreaterThan(10);
-    expect((await req("GET", "/api/v1/demo/clock", undefined, agent)).data.date).toBe("2025-09-30");
-    const alerts = (await req("GET", "/api/v1/alerts", undefined, officer)).data as any[];
-    expect(Array.isArray(alerts)).toBe(true);
+  it("analyses a field in one streamed request with an offer per crop", async () => {
+    const r = await call(null, "POST", "/api/v1/analyses/stream", { polygon: fields["showcase-kachia"].polygon, crop: "maize" });
+    const ev = events(r.text);
+    const result = ev.find((e) => e.event === "result")?.data;
+    expect(result.ready).toBe(true);
+    expect(result.score.score).toBeGreaterThan(50);
+    expect(Object.keys(result.offers)).toEqual(expect.arrayContaining(["maize", "rice", "sorghum"]));
+    expect(result.frames.length).toBeGreaterThan(0);
   });
 });

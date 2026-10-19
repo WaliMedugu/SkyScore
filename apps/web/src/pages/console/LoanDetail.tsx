@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
 import { api, errorText, post } from "../../lib/api";
 import { date, dateShort, naira, words } from "../../lib/format";
+import { useSession } from "../../lib/session";
 import type { Loan, Policy } from "../../lib/types";
 import { Loading, Modal, Pill, useToast } from "../../components/chrome";
 import { Qr } from "../../components/Qr";
@@ -22,16 +23,19 @@ export function LoanDetail() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
   const toast = useToast();
+  const { user } = useSession();
   const { data: l } = useQuery({ queryKey: ["loan", id], queryFn: () => api<Loan>(`/loans/${id}`) });
   const { data: policy } = useQuery({ queryKey: ["policy"], queryFn: () => api<Policy>("/policy") });
   const [busy, setBusy] = useState(false);
   const [repayOpen, setRepayOpen] = useState(false);
   const [amount, setAmount] = useState("");
-  const [channel, setChannel] = useState("AGENT");
+  const [channel, setChannel] = useState("BRANCH");
+  const [reference, setReference] = useState("");
 
   if (!l) return <Loading />;
   const m = l.monitor;
   const open = !["REPAID", "DECLINED", "EXPIRED"].includes(l.state);
+  const officer = user?.role === "officer" || user?.role === "admin";
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
@@ -56,9 +60,11 @@ export function LoanDetail() {
             <button className="btn lime" disabled={busy} onClick={() => run(() => post(`/loans/${l.id}/monitor`, {}), "Checked from space with the latest photos.")}>
               Check from space now <span className="arrow">→</span>
             </button>
-            <button className="btn ghost" disabled={busy} onClick={() => setRepayOpen(true)}>
-              Record repayment
-            </button>
+            {officer && l.state !== "ACCEPTED" && (
+              <button className="btn ghost" disabled={busy} onClick={() => setRepayOpen(true)}>
+                Record repayment
+              </button>
+            )}
           </>
         )}
       </PageHead>
@@ -116,7 +122,7 @@ export function LoanDetail() {
         <section className="ruled">
           <div className="pad-lg stack gap-12">
             <span className="label sq">The season from space, up to {date(l.season.upTo)}</span>
-            <Timelapse frames={l.season.frames} snap={l.season.snapshotKey} columns={5} />
+            <Timelapse frames={l.season.frames} columns={5} />
           </div>
         </section>
       )}
@@ -214,6 +220,45 @@ export function LoanDetail() {
         </div>
       </section>
 
+      <section className="ruled cols-2">
+        <div className="stack">
+          <div className="pad" style={{ borderBottom: "1px solid var(--rule)" }}>
+            <span className="label sq">Repayments received</span>
+          </div>
+          {(l.repayments ?? []).map((r) => (
+            <div key={r.id} className="pad row between gap-12" style={{ borderBottom: "1px solid var(--rule)" }}>
+              <span className="stack gap-4">
+                <span>{naira(r.amount)} · {words(r.channel)}</span>
+                <span className="label faint">
+                  {date(r.created_at)} · ref {r.bank_reference ?? "—"} · {r.recorded_by_name ?? "SkyScore"}
+                </span>
+              </span>
+            </div>
+          ))}
+          {!l.repayments?.length && <p className="pad muted">Nothing received yet. The farmer pays with reference {l.paymentRef}.</p>}
+        </div>
+        <div className="stack">
+          <div className="pad" style={{ borderBottom: "1px solid var(--rule)" }}>
+            <span className="label sq">Payment instructions to the bank</span>
+          </div>
+          {(l.payouts ?? []).map((p) => (
+            <div key={p.id} className="pad row between gap-12" style={{ borderBottom: "1px solid var(--rule)" }}>
+              <span className="stack gap-4">
+                <span>
+                  {p.kind === "DEALER_PAYOUT" ? `Pay ${p.beneficiary_name ?? "dealer"}` : "Insurance claim"} · {naira(p.amount)}
+                </span>
+                <span className="label faint">
+                  {date(p.created_at)}
+                  {p.bank_reference ? ` · ref ${p.bank_reference}` : ""}
+                </span>
+              </span>
+              <Pill status={p.status === "SETTLED" ? "REPAID" : p.status === "FAILED" ? "DECLINED" : "WATCH"} label={words(p.status)} />
+            </div>
+          ))}
+          {!l.payouts?.length && <p className="pad muted">No payments yet.</p>}
+        </div>
+      </section>
+
       <section className="ruled cols-3">
         <div className="pad-lg stack gap-8">
           <span className="label sq">Farmer</span>
@@ -222,7 +267,7 @@ export function LoanDetail() {
               {l.farmer.name} →
             </Link>
           )}
-          <span className="muted">{l.farmer?.phone} · account {l.farmer?.accountNo ?? "—"}</span>
+          <span className="muted">{l.farmer?.phone} · pays with reference <span className="mono">{l.paymentRef}</span></span>
         </div>
         <div className="pad-lg stack gap-8">
           <span className="label sq">Field</span>
@@ -236,7 +281,7 @@ export function LoanDetail() {
           <Link to={`/console/applications/${l.applicationId}`} className="row gap-8">
             Score and evidence →
           </Link>
-          <span className="muted">Accepted with the farmer's one-time SMS consent code.</span>
+          <span className="muted">How the farmer consented is recorded in the history.</span>
         </div>
       </section>
 
@@ -246,10 +291,10 @@ export function LoanDetail() {
             className="stack gap-16"
             onSubmit={(e) => {
               e.preventDefault();
-              void run(() => post(`/loans/${l.id}/repayments`, { amount: Math.round(Number(amount)), channel }), "Repayment recorded and receipt sent by SMS.").then(() => setRepayOpen(false));
+              void run(() => post(`/loans/${l.id}/repayments`, { amount: Math.round(Number(amount)), channel, bankReference: reference }), "Repayment recorded and receipt sent by SMS.").then(() => setRepayOpen(false));
             }}
           >
-            <p className="muted">Debits the farmer's Ecobank account ({l.farmer?.accountNo}). Owed: {naira(l.outstanding)}.</p>
+            <p className="muted">Record money the bank has received for this loan, with the bank's own reference. Owed: {naira(l.outstanding)}. Farmers quote {l.paymentRef}.</p>
             <label className="field">
               <span className="label">Amount (₦)</span>
               <input className="input big" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ""))} placeholder={String(l.outstanding)} />
@@ -257,17 +302,20 @@ export function LoanDetail() {
             <label className="field">
               <span className="label">Channel</span>
               <select className="select" value={channel} onChange={(e) => setChannel(e.target.value)}>
-                <option value="AGENT">Agent</option>
-                <option value="BRANCH">Branch</option>
-                <option value="APP">App</option>
-                <option value="USSD">USSD</option>
+                <option value="BRANCH">Paid at a branch</option>
+                <option value="TRANSFER">Bank transfer</option>
+                <option value="AGENT">Collected by an agent and banked</option>
               </select>
+            </label>
+            <label className="field">
+              <span className="label">Bank reference</span>
+              <input className="input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Transaction or teller receipt reference" required />
             </label>
             <div className="row gap-8">
               <button type="button" className="btn ghost" onClick={() => setAmount(String(l.outstanding))}>
                 Full amount
               </button>
-              <button className="btn lime grow" disabled={busy || !Number(amount)}>
+              <button className="btn lime grow" disabled={busy || !Number(amount) || reference.trim().length < 3}>
                 Record repayment <span className="arrow">→</span>
               </button>
             </div>

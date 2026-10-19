@@ -276,7 +276,7 @@ export function SeasonChart({ data, height = 280, stressDrop = 0.15 }: { data: S
 
 /* ── Time-lapse ────────────────────────────────────────────────────────── */
 
-export function Timelapse({ frames, snap, columns = 6 }: { frames: Frame[]; snap?: string | null; columns?: number }) {
+export function Timelapse({ frames, columns = 6 }: { frames: Frame[]; columns?: number }) {
   const [kind, setKind] = useState<"rgb" | "ndvi">("rgb");
   const [i, setI] = useState(frames.length - 1);
   const [playing, setPlaying] = useState(false);
@@ -291,7 +291,7 @@ export function Timelapse({ frames, snap, columns = 6 }: { frames: Frame[]; snap
   return (
     <div className="ruled cols-2" style={{ border: "1px solid var(--rule)" }}>
       <div style={{ position: "relative", aspectRatio: "1", alignSelf: "start", width: "100%" }}>
-        <img className="frame-img" src={frameUrl(cur, kind, snap, 512)} alt={`Satellite photo of the field, ${cur.date}`} style={{ position: "absolute", inset: 0, height: "100%" }} />
+        <img className="frame-img" src={frameUrl(cur, kind, 512)} alt={`Satellite photo of the field, ${cur.date}`} style={{ position: "absolute", inset: 0, height: "100%" }} />
         <div className="row between" style={{ position: "absolute", left: 0, right: 0, bottom: 0, padding: 10, background: "linear-gradient(transparent, rgba(2,27,38,.75))", color: "#fff" }}>
           <span className="label">{monthYear(cur.date)}</span>
           <span className="label">{cur.date.slice(5, 7) >= "07" && cur.date.slice(5, 7) <= "11" ? "rainy season" : "dry season"}</span>
@@ -320,7 +320,7 @@ export function Timelapse({ frames, snap, columns = 6 }: { frames: Frame[]; snap
               style={{ border: 0, padding: 0, background: "var(--bg)", cursor: "pointer", outline: k === i ? "2px solid var(--lime)" : "none", outlineOffset: -2, position: "relative" }}
               aria-label={`Show ${f.date}`}
             >
-              <img src={frameUrl(f, kind, snap, 128)} alt="" loading="lazy" style={{ width: "100%", aspectRatio: 1, objectFit: "cover" }} />
+              <img src={frameUrl(f, kind, 128)} alt="" loading="lazy" style={{ width: "100%", aspectRatio: 1, objectFit: "cover" }} />
               <span className="label" style={{ position: "absolute", left: 4, bottom: 3, color: "#fff", fontSize: 9, textShadow: "0 0 3px #000" }}>
                 {f.date.slice(2, 7).replace("-", "/")}
               </span>

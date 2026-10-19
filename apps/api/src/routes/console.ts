@@ -1,88 +1,110 @@
-// Bank console: who am I, dealers, portfolio, alerts, SMS outbox, activity, credit policy, season clock, sandbox.
+// Bank console: the signed-in user, agro-dealers, portfolio, alerts, SMS log, activity and the credit policy.
 import { Hono } from "hono";
-import { core, sendSms, smsFor } from "../adapters.ts";
 import { requireAuth, requireRole, type AppEnv } from "../auth.ts";
-import { config } from "../config.ts";
-import { all, logEvent, now, one, run } from "../db.ts";
-import { demoClock, replayTo } from "../lending.ts";
+import { all, businessDate, json, logEvent, now, one, run } from "../db.ts";
 import { getPolicy, resetPolicy, savePolicyPatch } from "../policy.ts";
 import { portfolioMap, portfolioSummary } from "../portfolio.ts";
-import { DepositSchema, PolicyPatchSchema, ReplaySchema } from "../schemas.ts";
-import { ApiError, body, naira, notFound } from "../util.ts";
-import { voucherDto, type VoucherRow } from "../views.ts";
-
-interface DealerRow {
-  id: string;
-  name: string;
-  owner: string | null;
-  phone: string | null;
-  address: string | null;
-  state: string | null;
-  lng: number | null;
-  lat: number | null;
-  account_no: string | null;
-  created_at: string;
-}
-
-function dealerDto(d: DealerRow) {
-  const stats = one<{ n: number; total: number }>("SELECT COUNT(*) n, COALESCE(SUM(amount),0) total FROM vouchers WHERE dealer_id = ? AND status = 'REDEEMED'", d.id);
-  return {
-    id: d.id,
-    name: d.name,
-    owner: d.owner,
-    phone: d.phone,
-    address: d.address,
-    state: d.state,
-    lng: d.lng,
-    lat: d.lat,
-    accountNo: d.account_no,
-    balance: d.account_no ? (core.get(d.account_no)?.balance ?? 0) : 0,
-    vouchersRedeemed: stats?.n ?? 0,
-    valueRedeemed: stats?.total ?? 0,
-  };
-}
+import { smsFor } from "../providers/sms.ts";
+import { DealerCreateSchema, DealerPatchSchema, PolicyPatchSchema } from "../schemas.ts";
+import { passwordChanged } from "../staff.ts";
+import { ApiError, body, id, notFound } from "../util.ts";
+import { dealerDto, dealerDtos, voucherDtos, type DealerRow, type VoucherRow } from "../views.ts";
 
 /* ── Me ────────────────────────────────────────────────────────────────── */
 
 export const meRoutes = new Hono<AppEnv>();
 meRoutes.use("*", requireAuth());
-meRoutes.get("/", (c) => {
+meRoutes.get("/", async (c) => {
   const user = c.get("user");
-  const dealer = user.dealerId ? one<DealerRow>("SELECT * FROM dealers WHERE id = ?", user.dealerId) : undefined;
-  return c.json({ user, dealer: dealer ? dealerDto(dealer) : null, businessDate: demoClock(), season: config.loanSeason, sandbox: config.sandbox });
+  const dealer = user.dealerId ? await one<DealerRow>("SELECT * FROM dealers WHERE id = ?", user.dealerId) : undefined;
+  return c.json({ user, dealer: dealer ? await dealerDto(dealer) : null, businessDate: businessDate() });
+});
+/** Called after the user replaced their one-time password with Supabase Auth. */
+meRoutes.post("/password-changed", async (c) => {
+  await passwordChanged(c.get("user").id);
+  return c.json({ ok: true });
 });
 
-/* ── Dealers ───────────────────────────────────────────────────────────── */
+/* ── Agro-dealers ──────────────────────────────────────────────────────── */
 
 export const dealerRoutes = new Hono<AppEnv>();
 dealerRoutes.use("*", requireAuth("agent", "officer", "dealer"));
-dealerRoutes.get("/", requireRole("agent", "officer"), (c) => c.json(all<DealerRow>("SELECT * FROM dealers ORDER BY state, name").map(dealerDto)));
-dealerRoutes.get("/:id", (c) => {
+dealerRoutes.get("/", requireRole("agent", "officer"), async (c) => c.json(await dealerDtos(await all<DealerRow>("SELECT * FROM dealers ORDER BY active DESC, state, name"))));
+dealerRoutes.get("/:id", async (c) => {
   const user = c.get("user");
-  const id = c.req.param("id");
-  if (user.role === "dealer" && user.dealerId !== id) throw new ApiError(403, "You can only see your own shop.");
-  const d = one<DealerRow>("SELECT * FROM dealers WHERE id = ?", id);
-  if (!d) throw notFound("Dealer");
-  const vouchers = all<VoucherRow>("SELECT * FROM vouchers WHERE dealer_id = ? ORDER BY redeemed_at DESC LIMIT 200", id).map(voucherDto);
-  return c.json({ ...dealerDto(d), vouchers });
+  const dealerId = c.req.param("id");
+  if (user.role === "dealer" && user.dealerId !== dealerId) throw new ApiError(403, "You can only see your own shop.");
+  const d = await one<DealerRow>("SELECT * FROM dealers WHERE id = ?", dealerId);
+  if (!d) throw notFound("Agro-dealer");
+  const vouchers = await all<VoucherRow>("SELECT * FROM vouchers WHERE dealer_id = ? ORDER BY redeemed_at DESC LIMIT 200", dealerId);
+  const payouts = await all("SELECT id, amount, status, bank_reference, voucher_code, created_at, settled_at FROM payouts WHERE dealer_id = ? ORDER BY created_at DESC LIMIT 200", dealerId);
+  return c.json({ ...(await dealerDto(d)), vouchers: await voucherDtos(vouchers), payouts });
 });
 
-/* ── Portfolio, alerts, SMS outbox, activity ───────────────────────────── */
+dealerRoutes.post("/", requireRole("officer"), async (c) => {
+  const b = await body(c, DealerCreateSchema);
+  const did = id("dlr");
+  await run(
+    "INSERT INTO dealers(id, name, owner, phone, address, state, lng, lat, bank_name, account_no, account_name, active, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    did,
+    b.name,
+    b.owner ?? null,
+    b.phone ?? null,
+    b.address ?? null,
+    b.state ?? null,
+    b.lng ?? null,
+    b.lat ?? null,
+    b.bankName ?? null,
+    b.accountNo ?? null,
+    b.accountName ?? null,
+    true,
+    now(),
+  );
+  await logEvent("dealer", did, "REGISTERED", `${b.name} registered as an agro-dealer.`, c.get("user").id);
+  return c.json(await dealerDto((await one<DealerRow>("SELECT * FROM dealers WHERE id = ?", did))!), 201);
+});
+
+dealerRoutes.patch("/:id", requireRole("officer"), async (c) => {
+  const b = await body(c, DealerPatchSchema);
+  const d = await one<DealerRow>("SELECT * FROM dealers WHERE id = ?", c.req.param("id"));
+  if (!d) throw notFound("Agro-dealer");
+  const pick = <T>(v: T | undefined, old: T) => (v === undefined ? old : v);
+  await run(
+    "UPDATE dealers SET name = ?, owner = ?, phone = ?, address = ?, state = ?, lng = ?, lat = ?, bank_name = ?, account_no = ?, account_name = ?, active = ? WHERE id = ?",
+    pick(b.name, d.name),
+    pick(b.owner, d.owner),
+    pick(b.phone, d.phone),
+    pick(b.address, d.address),
+    pick(b.state, d.state),
+    pick(b.lng, d.lng),
+    pick(b.lat, d.lat),
+    pick(b.bankName, d.bank_name),
+    pick(b.accountNo, d.account_no),
+    pick(b.accountName, d.account_name),
+    pick(b.active, d.active),
+    d.id,
+  );
+  await logEvent("dealer", d.id, "UPDATED", `${d.name}: ${Object.keys(b).join(", ")} changed.`, c.get("user").id);
+  return c.json(await dealerDto((await one<DealerRow>("SELECT * FROM dealers WHERE id = ?", d.id))!));
+});
+
+/* ── Portfolio, alerts, SMS log, activity ──────────────────────────────── */
 
 export const portfolioRoutes = new Hono<AppEnv>();
 portfolioRoutes.use("*", requireAuth("agent", "officer"));
-portfolioRoutes.get("/summary", (c) => c.json(portfolioSummary()));
-portfolioRoutes.get("/map", (c) => c.json(portfolioMap()));
+portfolioRoutes.get("/summary", async (c) => c.json(await portfolioSummary()));
+portfolioRoutes.get("/map", async (c) => c.json(await portfolioMap()));
 
 export const alertRoutes = new Hono<AppEnv>();
 alertRoutes.use("*", requireAuth("agent", "officer"));
-alertRoutes.get("/", (c) => {
+alertRoutes.get("/", async (c) => {
   const status = c.req.query("status");
-  const rows = all<Record<string, unknown>>(
-    `SELECT a.*, f.name AS farm_name, f.lng, f.lat, (fr.first_name || ' ' || fr.last_name) AS farmer_name, fr.phone AS farmer_phone
-     FROM alerts a LEFT JOIN farms f ON f.id = a.farm_id LEFT JOIN loans l ON l.id = a.loan_id LEFT JOIN farmers fr ON fr.id = l.farmer_id
-     ${status && /^[A-Z]+$/.test(status) ? "WHERE a.status = ?" : ""} ORDER BY a.created_at DESC LIMIT 300`,
-    ...(status && /^[A-Z]+$/.test(status) ? [status] : []),
+  const filter = status && /^[A-Z]+$/.test(status);
+  const rows = await all<Record<string, unknown>>(
+    `SELECT a.*, f.name AS farm_name, f.lng, f.lat, (fr.first_name || ' ' || fr.last_name) AS farmer_name, fr.phone AS farmer_phone, p.full_name AS ack_by_name
+     FROM alerts a LEFT JOIN farms f ON f.id = a.farm_id LEFT JOIN farmers fr ON fr.id = f.farmer_id LEFT JOIN profiles p ON p.id = a.ack_by
+     ${filter ? "WHERE a.status = ?" : ""} ORDER BY a.created_at DESC LIMIT 300`,
+    ...(filter ? [status] : []),
   );
   return c.json(
     rows.map((r) => ({
@@ -95,10 +117,11 @@ alertRoutes.get("/", (c) => {
       detail: r.detail,
       status: r.status,
       createdAt: r.created_at,
-      ackBy: r.ack_by,
+      ackBy: r.ack_by_name ?? null,
       ackAt: r.ack_at,
       farmName: r.farm_name,
       farmerName: r.farmer_name,
+      farmerPhone: r.farmer_phone,
       lng: r.lng,
       lat: r.lat,
     })),
@@ -107,38 +130,38 @@ alertRoutes.get("/", (c) => {
 alertRoutes.post("/:id/ack", async (c) => {
   const user = c.get("user");
   const note = (await c.req.json().catch(() => ({}))) as { note?: string };
-  const r = run("UPDATE alerts SET status = 'ACKNOWLEDGED', ack_by = ?, ack_at = ? WHERE id = ? AND status = 'OPEN'", user.id, now(), c.req.param("id"));
+  const r = await run("UPDATE alerts SET status = 'ACKNOWLEDGED', ack_by = ?, ack_at = ? WHERE id = ? AND status = 'OPEN'", user.id, now(), c.req.param("id"));
   if (!r.changes) throw notFound("Open alert");
-  const a = one<{ loan_id: string; title: string }>("SELECT loan_id, title FROM alerts WHERE id = ?", c.req.param("id"));
-  if (a?.loan_id) logEvent("loan", a.loan_id, "ALERT_ACK", `${user.name} acknowledged "${a.title}"${note.note ? `: ${String(note.note).slice(0, 200)}` : ""}.`, user.id);
+  const a = await one<{ loan_id: string | null; title: string }>("SELECT loan_id, title FROM alerts WHERE id = ?", c.req.param("id"));
+  if (a?.loan_id) await logEvent("loan", a.loan_id, "ALERT_ACK", `${user.name} acknowledged "${a.title}"${note.note ? `: ${String(note.note).slice(0, 200)}` : ""}.`, user.id);
   return c.json({ ok: true });
 });
 
 export const smsRoutes = new Hono<AppEnv>();
 smsRoutes.use("*", requireAuth("agent", "officer"));
-smsRoutes.get("/", (c) => {
+smsRoutes.get("/", async (c) => {
   const phone = c.req.query("phone")?.replace(/[^\d]/g, "");
   const limit = Math.min(Number(c.req.query("limit")) || 100, 500);
-  return c.json(smsFor(phone || undefined, limit));
+  return c.json(await smsFor(phone || undefined, limit));
 });
 
 export const eventRoutes = new Hono<AppEnv>();
 eventRoutes.use("*", requireAuth("agent", "officer"));
-eventRoutes.get("/", (c) => {
+eventRoutes.get("/", async (c) => {
   const q = c.req.query();
   const limit = Math.min(Number(q.limit) || 80, 500);
-  const where: string[] = ["entity <> 'account'"];
+  const where: string[] = ["TRUE"];
   const params: unknown[] = [];
   if (q.entity && /^[a-z]+$/.test(q.entity)) {
-    where.push("entity = ?");
+    where.push("e.entity = ?");
     params.push(q.entity);
   }
   if (q.entityId) {
-    where.push("entity_id = ?");
+    where.push("e.entity_id = ?");
     params.push(q.entityId);
   }
-  const rows = all<{ id: number; entity: string; entity_id: string; type: string; message: string; actor_name: string | null; data: string | null; created_at: string }>(
-    `SELECT e.*, u.name AS actor_name FROM events e LEFT JOIN users u ON u.id = e.actor WHERE ${where.join(" AND ")} ORDER BY e.id DESC LIMIT ?`,
+  const rows = await all<{ id: number; entity: string; entity_id: string; type: string; message: string; actor_name: string | null; data: unknown; created_at: string }>(
+    `SELECT e.*, p.full_name AS actor_name FROM events e LEFT JOIN profiles p ON p.id = e.actor WHERE ${where.join(" AND ")} ORDER BY e.id DESC LIMIT ?`,
     ...params,
     limit,
   );
@@ -150,7 +173,7 @@ eventRoutes.get("/", (c) => {
       type: r.type,
       message: r.message,
       actor: r.actor_name ?? "SkyScore",
-      data: r.data ? JSON.parse(r.data) : null,
+      data: json(r.data),
       createdAt: r.created_at,
     })),
   );
@@ -161,40 +184,15 @@ eventRoutes.get("/", (c) => {
 export const policyRoutes = new Hono<AppEnv>();
 policyRoutes.use("*", requireAuth());
 policyRoutes.get("/", (c) => c.json(getPolicy()));
+policyRoutes.get("/versions", requireRole("officer"), async (c) =>
+  c.json(
+    await all(
+      "SELECT v.version, v.note, v.created_at, p.full_name AS changed_by FROM policy_versions v LEFT JOIN profiles p ON p.id = v.changed_by ORDER BY v.version DESC LIMIT 100",
+    ),
+  ),
+);
 policyRoutes.patch("/", requireRole("officer"), async (c) => {
   const patch = await body(c, PolicyPatchSchema);
-  const p = savePolicyPatch(patch);
-  logEvent("system", "policy", "POLICY_CHANGED", `Credit policy v${p.version} saved: ${Object.keys(patch).join(", ")} changed.`, c.get("user").id, patch);
-  return c.json(p);
+  return c.json(await savePolicyPatch(patch, c.get("user").id));
 });
-policyRoutes.post("/reset", requireRole("officer"), (c) => {
-  const p = resetPolicy();
-  logEvent("system", "policy", "POLICY_RESET", "Credit policy reset to the calibrated defaults.", c.get("user").id);
-  return c.json(p);
-});
-
-/* ── Season clock (replay the season with real satellite data) ─────────── */
-
-export const demoRoutes = new Hono<AppEnv>();
-demoRoutes.use("*", requireAuth());
-demoRoutes.get("/clock", (c) => c.json({ date: demoClock(), season: config.loanSeason, enabled: config.demoClock }));
-demoRoutes.post("/replay", requireRole("officer"), async (c) => {
-  const { date } = await body(c, ReplaySchema);
-  return c.json(await replayTo(date, c.get("user").id));
-});
-
-/* ── Sandbox helpers (only while SKYSCORE_SANDBOX is on) ───────────────── */
-
-export const sandboxRoutes = new Hono<AppEnv>();
-sandboxRoutes.use("*", requireAuth("agent", "officer"));
-sandboxRoutes.post("/deposit", async (c) => {
-  if (!config.sandbox) throw new ApiError(403, "Sandbox tools are off on this server.");
-  const b = await body(c, DepositSchema);
-  const farmer = one<{ id: string; first_name: string; last_name: string; phone: string }>("SELECT * FROM farmers WHERE id = ?", b.farmerId);
-  if (!farmer) throw notFound("Farmer");
-  const acc = core.openAccount("farmer", farmer.id, `${farmer.first_name} ${farmer.last_name}`);
-  run("UPDATE farmers SET account_no = ? WHERE id = ?", acc.account_no, farmer.id);
-  core.credit(acc.account_no, b.amount, b.memo ?? "Harvest sale (sandbox)");
-  sendSms(farmer.phone, `Ecobank: ${naira(b.amount)} received in account ${acc.account_no}. ${b.memo ?? ""}`.trim(), "INFO");
-  return c.json(core.get(acc.account_no));
-});
+policyRoutes.post("/reset", requireRole("officer"), async (c) => c.json(await resetPolicy(c.get("user").id)));

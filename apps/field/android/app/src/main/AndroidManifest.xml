@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Talk to the SkyScore server (often a laptop on the venue Wi-Fi, over plain HTTP). -->
+    <!-- Talk to the SkyScore API and Supabase Auth. Cleartext stays allowed for builds pointed at a local API. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Walk the field boundary with GPS. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />

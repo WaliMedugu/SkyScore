@@ -1,38 +1,32 @@
 // Public site: what SkyScore is, shown with real fields from space.
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
-import { api, frameUrl } from "../lib/api";
-import { naira, nairaShort, tone } from "../lib/format";
-import type { Frame, ShowcaseField } from "../lib/types";
-import { Logo, Pill, TopBar, useReveal } from "../components/chrome";
+import { api } from "../lib/api";
+import { date, nairaShort } from "../lib/format";
+import type { Stats } from "../lib/types";
+import { Logo, TopBar, useReveal } from "../components/chrome";
 import { Halftone } from "../components/Halftone";
-import { Timelapse } from "../components/science";
 
-interface Stats {
-  farmers: number;
-  hectares: number;
-  loans: number;
-  disbursed: number;
-  repaymentRate: number | null;
-  ghostFarmsBlocked: number;
-  averageScore: number | null;
-  photosRead: number;
-  radarPasses: number;
-  photosOnRecord: number;
-  realFields: number;
-}
+/** Real Sentinel-2 photos of four fields: a dry-season (-1) and a rainy-season (-2) view of each. */
+const img = (field: string, n: 1 | 2) => `/img/fields/${field}-${n}.png`;
 
-/** A dry-season and a rainy-season photo from the same year: the field "breathing". */
-function breathing(f: ShowcaseField | undefined): Frame[] {
-  if (!f?.frames.length) return [];
-  const years = [...new Set(f.frames.map((x) => x.date.slice(0, 4)))].sort().reverse();
-  for (const y of years) {
-    const dry = f.frames.find((x) => x.date.startsWith(y) && x.date.slice(5, 7) <= "04");
-    const wet = f.frames.find((x) => x.date.startsWith(y) && x.date.slice(5, 7) >= "08");
-    if (dry && wet) return [dry, wet];
-  }
-  return f.frames.slice(-2);
-}
+/** A maize field near Zaria, dry and rainy season, four years running. */
+const TIMELAPSE = [
+  ["zaria-t1", "2022-01-22"],
+  ["zaria-t2", "2022-09-24"],
+  ["zaria-t3", "2023-01-17"],
+  ["zaria-t4", "2023-09-24"],
+  ["zaria-t5", "2024-02-11"],
+  ["zaria-t6", "2024-10-23"],
+  ["zaria-t7", "2025-02-20"],
+  ["zaria-t8", "2025-10-13"],
+] as const;
+
+const PLACES = [
+  { field: "zaria", place: "Near Zaria, Kaduna" },
+  { field: "kachia", place: "Near Kachia, Kaduna" },
+  { field: "kuje", place: "Near Kuje, FCT" },
+] as const;
 
 const STEPS = [
   {
@@ -44,7 +38,7 @@ const STEPS = [
   {
     n: "02",
     title: "Read eight seasons",
-    text: "Every Sentinel-2 photo of that exact field since 2018, radar that sees through rainy-season cloud, ESA land-cover maps and NASA rainfall — read in under a minute.",
+    text: "Every Sentinel-2 photo of that exact field since 2018, radar that sees through rainy-season cloud, ESA land-cover maps and NASA rainfall, read in about a minute.",
     bullets: ["Sentinel-2 greenness, every 5 days", "Sentinel-1 radar through cloud", "ESA WorldCover cropland check", "NASA POWER rainfall"],
   },
   {
@@ -57,13 +51,13 @@ const STEPS = [
     n: "04",
     title: "Lend inputs, not cash",
     text: "The offer is sized to the field: seed, fertiliser and herbicide as a voucher redeemed at a vetted agro-dealer. Tranche two waits until the satellites see the crop come up.",
-    bullets: ["Two-tranche voucher", "Dealer paid instantly", "Double-entry ledger", "Crop insurance built in"],
+    bullets: ["Two-tranche voucher", "Dealer paid by the bank", "Double-entry ledger", "Crop insurance built in"],
   },
   {
     n: "05",
     title: "Watch the season",
-    text: "Every new photo and radar pass updates the loan: green-up verified, stress and flooding flagged, harvest detected and a repayment reminder sent. Farmers repay by USSD on any phone.",
-    bullets: ["Weekly checks from space", "Flood-triggered insurance", "Harvest-timed reminders", "USSD *326*77#"],
+    text: "Every new photo and radar pass updates the loan: green-up verified, stress and flooding flagged, harvest detected and a repayment reminder sent. Farmers check their loan by USSD on any phone.",
+    bullets: ["Daily checks from space", "Flood-triggered insurance", "Harvest-timed reminders", "USSD *326*77#"],
   },
 ];
 
@@ -72,14 +66,14 @@ const OBJECTIONS = [
   { k: "Clouds", v: "Radar sees through rainy-season cloud; no crop is ever declared missing from clouds alone.", tag: "Coverage" },
   { k: "The wrong field", v: "GPS walk by an agent, BVN check, and one field can back only one loan.", tag: "Identity" },
   { k: "Diverted loans", v: "Inputs as vouchers at vetted dealers; tranche two only after green-up.", tag: "Use of funds" },
-  { k: "Bad weather", v: "Flooding seen from space opens an insurance claim and a restructure.", tag: "Risk" },
+  { k: "Bad weather", v: "Flooding seen from space triggers the crop insurance claim.", tag: "Risk" },
 ];
 
 const TEAM = [
-  { name: "Helen", role: "Team lead & pitch" },
-  { name: "Wali Medugu", role: "Engineering" },
-  { name: "Joan Ginikachi Azike", role: "Research" },
-  { name: "Timothy Ojo Adetunji", role: "Engineering" },
+  { name: "Helen Oyiza Ozipius", role: "Team lead & pitch", image: img("bida", 1) },
+  { name: "Wali Medugu", role: "Engineering", image: img("kachia", 2) },
+  { name: "Joan Ginikachi Azike", role: "Research", image: img("kuje", 1) },
+  { name: "Timothy Ojo Adetunji", role: "Engineering", image: img("zaria", 2) },
 ];
 
 function Orbit({ seed }: { seed: number }) {
@@ -97,15 +91,7 @@ function Orbit({ seed }: { seed: number }) {
 export function Landing() {
   const nav = useNavigate();
   const root = useReveal<HTMLDivElement>();
-  const { data: showcase = [] } = useQuery({ queryKey: ["showcase"], queryFn: () => api<ShowcaseField[]>("/showcase") });
   const { data: stats } = useQuery({ queryKey: ["stats"], queryFn: () => api<Stats>("/stats") });
-  const farms = showcase.filter((s) => s.kind === "showcase");
-  const zaria = farms.find((s) => s.key === "showcase-zaria") ?? farms[0];
-  const kachia = farms.find((s) => s.key === "showcase-kachia") ?? farms[1];
-  const kuje = farms.find((s) => s.key === "showcase-kuje") ?? farms[2];
-  const heroA = breathing(zaria).map((f) => frameUrl(f, "rgb", zaria?.key, 512));
-  const heroB = breathing(kachia).reverse().map((f) => frameUrl(f, "rgb", kachia?.key, 512));
-  const fieldsImg = breathing(kuje).map((f) => frameUrl(f, "rgb", kuje?.key, 512));
 
   return (
     <div ref={root}>
@@ -128,24 +114,28 @@ export function Landing() {
           </div>
           <h1 className="display d-fit">SkyScore</h1>
         </div>
-        <div style={{ minHeight: 280 }}>{heroA.length > 0 && <Halftone src={heroA} cell={7} interval={3.2} label="A real maize field near Zaria, dry season and rainy season" />}</div>
-        <div style={{ minHeight: 280 }}>{heroB.length > 0 && <Halftone src={heroB} cell={8} interval={4.1} shape="square" label="A real field near Kachia from space" />}</div>
+        <div style={{ minHeight: 280 }}>
+          <Halftone src={[img("zaria", 1), img("zaria", 2)]} cell={7} interval={3.2} label="A maize field near Zaria, dry season and rainy season" />
+        </div>
+        <div style={{ minHeight: 280 }}>
+          <Halftone src={[img("kachia", 2), img("kachia", 1)]} cell={8} interval={4.1} shape="square" label="A field near Kachia from space" />
+        </div>
         <div className="ruled cols-2" style={{ borderBottom: 0 }}>
           <div className="block stack pad-lg">
             <p className="lead">Eight years of satellite photos prove a young farmer's field is real and farmed. SkyScore turns that proof into an input loan in minutes.</p>
             <div className="end" style={{ paddingTop: 24 }}>
               <button className="btn on-block full" onClick={() => nav("/explore")}>
-                Try it on a real farm <span className="arrow">→</span>
+                Try it on any field <span className="arrow">→</span>
               </button>
             </div>
           </div>
           <div className="accent stack pad-lg">
             <p className="lead">No collateral. No paperwork. Evidence.</p>
             <p className="muted" style={{ marginTop: 14 }}>
-              Copernicus Sentinel-1 &amp; -2 · ESA WorldCover · NASA POWER — free, open and refreshed every five days.
+              Copernicus Sentinel-1 &amp; -2, ESA WorldCover and NASA POWER: free, open and refreshed every five days.
             </p>
             <div className="end label" style={{ paddingTop: 24 }}>
-              {stats ? `${stats.photosOnRecord.toLocaleString()} photos on record for the demo fields` : " "}
+              {stats && stats.photosOnRecord > 0 ? `${stats.photosOnRecord.toLocaleString()} satellite photos on record for ${stats.fieldsAnalysed.toLocaleString()} fields` : " "}
             </div>
           </div>
         </div>
@@ -164,7 +154,9 @@ export function Landing() {
           <div className="fogbg pad-lg" style={{ borderBottom: "1px solid var(--rule)" }}>
             <h2 className="display d-xl reveal">Fields</h2>
           </div>
-          <div style={{ flex: 1, minHeight: 240 }}>{fieldsImg.length > 0 && <Halftone src={fieldsImg} cell={6} interval={3.6} label="A real field near Kuje from space" />}</div>
+          <div style={{ flex: 1, minHeight: 240 }}>
+            <Halftone src={[img("kuje", 1), img("kuje", 2)]} cell={6} interval={3.6} label="A field near Kuje from space" />
+          </div>
         </div>
       </section>
 
@@ -173,11 +165,11 @@ export function Landing() {
         <div className="pad-lg stack gap-16">
           <span className="label sq">The problem</span>
           <p className="faint" style={{ maxWidth: 380 }}>
-            Banks can't see a smallholder's field without a costly visit, so they don't lend — and when they do, ghost farms and diverted cash make agri-lending a byword for loss.
+            Banks can't see a smallholder's field without a costly visit, so they rarely lend. When they do, ghost farms and diverted cash turn agricultural lending into losses.
           </p>
         </div>
         <div className="pad-lg stack gap-24" style={{ maxWidth: 820 }}>
-          <p className="d-sm reveal">Nigeria's young farmers can't get credit. They have no land title, no credit history and no collateral — only a field and the will to farm it.</p>
+          <p className="d-sm reveal">Nigeria's young farmers can't get credit. They have no land title, no credit history and no collateral: only a field and the will to farm it.</p>
           <p className="d-sm reveal muted">But every field in Nigeria has been photographed from space every five days since 2017. Its farming record already exists. SkyScore reads it.</p>
         </div>
       </section>
@@ -192,18 +184,20 @@ export function Landing() {
         </div>
         <div className="kpi">
           <span className="v">
-            &lt;60<small>sec</small>
+            ~60<small>sec</small>
           </span>
           <span className="label k">To read eight seasons of a field's history</span>
         </div>
         <div className="kpi accent">
           <span className="v num">{stats ? stats.photosRead.toLocaleString() : "—"}</span>
-          <span className="label k">Satellite photos behind this demo's loan book</span>
+          <span className="label k">Satellite photos read by SkyScore so far</span>
         </div>
         <div className="kpi fogbg">
-          <span className="v num">{stats?.repaymentRate !== null && stats?.repaymentRate !== undefined ? `${Math.round(stats.repaymentRate)}%` : "—"}</span>
+          <span className="v num">{stats?.repaymentRate != null ? `${Math.round(stats.repaymentRate)}%` : "—"}</span>
           <span className="label k">
-            {stats ? `${stats.loans} sandbox loans · ${nairaShort(stats.disbursed)} in inputs · ${stats.ghostFarmsBlocked} ghost farms blocked` : "Sandbox loan book"}
+            {stats && stats.loans > 0
+              ? `Repaid · ${stats.loans} loans · ${nairaShort(stats.disbursed)} in inputs · ${stats.ghostFarmsBlocked} ghost ${stats.ghostFarmsBlocked === 1 ? "farm" : "farms"} blocked`
+              : "Repayment rate"}
           </span>
         </div>
       </section>
@@ -248,11 +242,11 @@ export function Landing() {
         <div className="ruled cols-2">
           <div className="pad-lg stack gap-16">
             <span className="label sq">Evidence</span>
-            <h2 className="display d-lg reveal">Real fields, real verdicts.</h2>
+            <h2 className="display d-lg reveal">The same pipeline for every field.</h2>
           </div>
           <div className="pad-lg stack gap-16" style={{ justifyContent: "flex-end" }}>
             <p className="muted" style={{ maxWidth: 520 }}>
-              Four farms in Kaduna, Niger and the FCT, and three pieces of land that aren't farms at all — a town, a woodland and the bush near Zuma Rock. Same pipeline, same policy. Click any to see the satellites work.
+              Farms that crop every rainy season score high. Land that has never been farmed, such as a town, woodland or bush, is caught as a ghost farm. The thresholds are calibrated on real fields across Kaduna, Niger and the FCT.
             </p>
             <div>
               <Link to="/explore" className="btn">
@@ -262,26 +256,16 @@ export function Landing() {
           </div>
         </div>
         <div className="ruled cols-4">
-          {showcase.map((s) => (
-            <button key={s.key} onClick={() => nav(`/explore?field=${s.key}`)} className="stack" style={{ border: 0, padding: 0, textAlign: "left", cursor: "pointer", background: "var(--bg)" }}>
+          {PLACES.map((p) => (
+            <div key={p.field} className="stack" style={{ background: "var(--bg)" }}>
               <div style={{ aspectRatio: "4/3", position: "relative", background: "var(--bg-2)" }}>
-                {s.thumbnail && <Halftone src={frameUrl(s.thumbnail, "rgb", s.key, 512)} cell={5} label={`${s.place} from space`} />}
-                <span className={`pill solid ${tone(s.ghost ? "GHOST_DECLINED" : s.decision)}`} style={{ position: "absolute", left: 12, top: 12, background: "var(--bg)" }}>
-                  {s.ghost ? "Ghost farm · declined" : s.decision === "APPROVE" ? `Band ${s.band} · approve` : s.decision === "REVIEW" ? "Officer review" : "Declined"}
-                </span>
+                <Halftone src={[img(p.field, 1), img(p.field, 2)]} cell={5} interval={3.4} label={`${p.place} from space`} />
               </div>
               <div className="pad stack gap-8" style={{ borderTop: "1px solid var(--rule)" }}>
-                <div className="row between">
-                  <span style={{ fontWeight: 500, fontSize: 18, letterSpacing: "-0.02em" }}>{s.place}</span>
-                  <span className="mono num" style={{ fontSize: 26, letterSpacing: "-0.04em" }}>
-                    {s.score}
-                  </span>
-                </div>
-                <span className="label faint">
-                  {s.kind === "control" ? "Not a farm" : s.cropLabel} · {s.areaHa.toFixed(2)} ha · {s.cultivatedSeasons}/{s.seasonsConsidered} seasons farmed
-                </span>
+                <span style={{ fontWeight: 500, fontSize: 18, letterSpacing: "-0.02em" }}>{p.place}</span>
+                <span className="label faint">Sentinel-2 · dry season and rainy season</span>
               </div>
-            </button>
+            </div>
           ))}
           <button onClick={() => nav("/explore")} className="accent stack pad-lg" style={{ border: 0, textAlign: "left", cursor: "pointer", justifyContent: "space-between", minHeight: 280 }}>
             <span className="label sq">Your turn</span>
@@ -294,23 +278,25 @@ export function Landing() {
       </section>
 
       {/* Time-lapse */}
-      {zaria && (
-        <section className="ruled cols-2">
-          <div className="pad-lg stack gap-16">
-            <span className="label sq">Watch a field breathe</span>
-            <h2 className="display d-md reveal">Brown every dry season, green every rainy season, eight years running.</h2>
-            <p className="muted" style={{ maxWidth: 460 }}>
-              {zaria.place}: {zaria.cultivatedSeasons} of the last {zaria.seasonsConsidered} seasons farmed, read from {zaria.clearPhotos} clear photos out of {zaria.photosFound} on record. That rhythm is the credit history the farmer never had on paper.
-            </p>
-            <div className="end">
-              <Pill status="CULTIVATED" label={`SkyScore ${zaria.score} · band ${zaria.band}`} />
-            </div>
-          </div>
-          <div>
-            <Timelapse frames={zaria.frames} snap={zaria.key} columns={4} />
-          </div>
-        </section>
-      )}
+      <section className="ruled cols-2">
+        <div className="pad-lg stack gap-16">
+          <span className="label sq">Watch a field breathe</span>
+          <h2 className="display d-md reveal">Brown every dry season, green every rainy season, year after year.</h2>
+          <p className="muted" style={{ maxWidth: 460 }}>
+            A maize field near Zaria, photographed by Sentinel-2. That rhythm is the credit history the farmer never had on paper.
+          </p>
+        </div>
+        <div className="ruled cols-4" style={{ borderBottom: 0 }}>
+          {TIMELAPSE.map(([file, d]) => (
+            <figure key={file} className="stack" style={{ margin: 0 }}>
+              <img src={`/img/fields/${file}.png`} alt={`The field on ${date(d)}`} loading="lazy" style={{ width: "100%", aspectRatio: 1, objectFit: "cover", display: "block" }} />
+              <figcaption className="label faint pad" style={{ padding: "8px 10px" }}>
+                {date(d)}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      </section>
 
       {/* Objections */}
       <section className="ruled cols-2">
@@ -340,7 +326,7 @@ export function Landing() {
         {TEAM.map((t, i) => (
           <div key={t.name} className="stack" style={{ minHeight: 360 }}>
             <div style={{ flex: 1, minHeight: 220, position: "relative" }}>
-              {farms[i] && <Halftone src={frameUrl(farms[i].thumbnail ?? farms[i].frames[0], "rgb", farms[i].key, 512)} cell={6} shape={i % 2 ? "square" : "circle"} label="Farmland from space" />}
+              <Halftone src={t.image} cell={6} shape={i % 2 ? "square" : "circle"} label="Farmland from space" />
             </div>
             <div className="accent row between pad" style={{ alignItems: "flex-end" }}>
               <div className="stack gap-4">
@@ -378,7 +364,7 @@ export function Landing() {
               ))}
             </div>
             <p className="muted end" style={{ fontSize: 13, maxWidth: 560 }}>
-              Prototype for the InnovateX 2026 hackathon. Sandbox only: accounts, BVN checks and SMS are simulated and no real money moves. Contains modified Copernicus Sentinel data (2018–2026), processed via the Microsoft Planetary Computer; ESA WorldCover 2021; Impact Observatory land cover; NASA POWER. {stats ? `Demo book: ${stats.farmers} farmers, ${stats.hectares} ha, ${naira(stats.disbursed)} in inputs.` : ""}
+              Contains modified Copernicus Sentinel data (2018–2026), processed via the Microsoft Planetary Computer; ESA WorldCover 2021; Impact Observatory land cover; NASA POWER rainfall.
             </p>
           </div>
         </div>

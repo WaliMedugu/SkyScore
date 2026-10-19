@@ -11,15 +11,12 @@ export const PolygonSchema = z
   })
   .describe("GeoJSON Polygon of the farm boundary (longitude, latitude), closed ring.");
 
-export const LoginSchema = z.object({
-  username: z.string().min(2).max(40).describe("Username, e.g. amina"),
-  pin: z.string().regex(/^\d{4,6}$/).describe("4–6 digit PIN"),
-});
+const thisYear = new Date().getUTCFullYear();
 
 export const AnalysisCreateSchema = z.object({
   polygon: PolygonSchema,
-  fromYear: z.number().int().min(2017).max(2026).optional().describe("First season to read (default 2018)"),
-  fresh: z.boolean().optional().describe("Ignore cached results and fetch again"),
+  fromYear: z.number().int().min(2017).max(thisYear).optional().describe("First season to read (default 2018)"),
+  fresh: z.boolean().optional().describe("Ignore stored results and read the archives again"),
 });
 
 export const AnalysisStreamSchema = AnalysisCreateSchema.extend({
@@ -37,13 +34,14 @@ export const FarmerCreateSchema = z.object({
   lastName: z.string().trim().min(2).max(40),
   phone,
   gender: z.enum(["female", "male"]).optional(),
-  birthYear: z.number().int().min(1940).max(2012).optional(),
-  bvn: z.string().regex(/^\d{11}$/, "A BVN has 11 digits").optional(),
-  nin: z.string().regex(/^\d{11}$/, "A NIN has 11 digits").optional(),
+  birthYear: z.number().int().min(1940).max(thisYear - 16).optional(),
+  bvn: z.string().regex(/^\d{11}$/, "A BVN has 11 digits").optional().describe("Checked with the BVN service; only a hash and the last 4 digits are kept"),
+  nin: z.string().regex(/^\d{11}$/, "A NIN has 11 digits").optional().describe("Only the last 4 digits are kept"),
   hub: z.string().max(80).optional().describe("Training hub, e.g. Zaria Youth Agripreneur Hub"),
   trained: z.boolean().optional(),
   cooperative: z.string().max(80).optional(),
   language: z.enum(["en", "ha", "yo", "ig", "pcm"]).optional(),
+  accountNo: z.string().regex(/^\d{10}$/, "A NUBAN account number has 10 digits").optional().describe("The farmer's own bank account"),
   consent: z.literal(true, { error: "The farmer must agree to the data and BVN check (NDPA 2023)." }),
 });
 
@@ -56,12 +54,12 @@ export const FarmCreateSchema = z.object({
   tenure: z.enum(["owned", "family", "leased", "allocated", "rented"]).optional().describe("allocated = land allocated by a community or youth programme"),
   place: z.string().max(80).optional(),
   state: z.string().max(40).optional(),
-  mapMethod: z.enum(["gps", "tap", "saved"]).optional(),
+  mapMethod: z.enum(["gps", "tap"]).optional(),
 });
 
 export const ApplicationCreateSchema = z.object({
   farmId: z.string().min(3),
-  seasonYear: z.number().int().min(2024).max(2030).optional(),
+  seasonYear: z.number().int().min(2020).max(2100).optional().describe("This year or one of the next two; defaults to the next planting of the field's crop"),
 });
 
 export const DecisionSchema = z.object({
@@ -70,15 +68,17 @@ export const DecisionSchema = z.object({
 });
 
 export const AcceptSchema = z.object({ otp: z.string().regex(/^\d{6}$/, "The code has 6 digits") });
+export const AcceptInPersonSchema = z.object({ formRef: z.string().trim().min(3).max(60).describe("Reference number of the signed consent form") });
 export const RedeemSchema = z.object({ dealerId: z.string().optional().describe("Officers redeem on behalf of a dealer") });
 export const RepaySchema = z.object({
   amount: z.number().int().positive(),
-  channel: z.enum(["APP", "AGENT", "USSD", "BRANCH"]).optional(),
+  channel: z.enum(["BRANCH", "TRANSFER", "AGENT"]),
+  bankReference: z.string().trim().min(3).max(80).describe("The bank's transaction or receipt reference"),
 });
 export const MonitorSchema = z.object({ asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
-export const ReplaySchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
-export const BvnSchema = z.object({ bvn: z.string().regex(/^\d{11}$/).optional() });
+export const BvnSchema = z.object({ bvn: z.string().regex(/^\d{11}$/, "A BVN has 11 digits") });
 export const UssdPinSchema = z.object({ pin: z.string().regex(/^\d{4}$/) });
+export const SmsSwitchSchema = z.object({ on: z.boolean() });
 export const PolicyPatchSchema = z
   .object({
     evidence: z.record(z.string(), z.unknown()).optional(),
@@ -89,14 +89,49 @@ export const PolicyPatchSchema = z
     quality: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
-export const DepositSchema = z.object({
-  farmerId: z.string().min(3),
-  amount: z.number().int().positive().max(50_000_000),
-  memo: z.string().max(80).optional().describe("Shown on the farmer's SMS, e.g. Maize sale - Zaria market"),
-});
 export const UssdSchema = z.object({
   sessionId: z.string().min(1),
   serviceCode: z.string().optional(),
   phoneNumber: z.string().min(7),
   text: z.string().default(""),
+});
+
+const role = z.enum(["officer", "agent", "dealer", "admin"]);
+export const StaffCreateSchema = z.object({
+  email: z.email(),
+  fullName: z.string().trim().min(3).max(80),
+  role,
+  phone: phone.optional(),
+  title: z.string().trim().max(80).optional(),
+  dealerId: z.string().optional().describe("Required for dealer accounts"),
+});
+export const StaffPatchSchema = z
+  .object({
+    fullName: z.string().trim().min(3).max(80),
+    phone: phone.nullable(),
+    title: z.string().trim().max(80).nullable(),
+    role,
+    dealerId: z.string().nullable(),
+    active: z.boolean(),
+  })
+  .partial();
+
+export const DealerCreateSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  owner: z.string().trim().max(80).optional(),
+  phone: phone.optional(),
+  address: z.string().trim().max(160).optional(),
+  state: z.string().trim().max(40).optional(),
+  lng: z.number().min(2.4).max(14.9).optional(),
+  lat: z.number().min(3.9).max(14.1).optional(),
+  bankName: z.string().trim().max(60).optional(),
+  accountNo: z.string().regex(/^\d{10}$/, "A NUBAN account number has 10 digits").optional(),
+  accountName: z.string().trim().max(80).optional(),
+});
+export const DealerPatchSchema = DealerCreateSchema.partial().extend({ active: z.boolean().optional() });
+
+export const PayoutSettleSchema = z.object({
+  outcome: z.enum(["SETTLED", "FAILED"]),
+  bankReference: z.string().trim().max(80).optional(),
+  note: z.string().trim().max(300).optional(),
 });

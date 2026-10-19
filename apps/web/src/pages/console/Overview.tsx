@@ -1,106 +1,15 @@
-// The officer's command view: loan book from space, with a season replay driven by real satellite data.
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+// The officer's command view: the loan book from space, open alerts, settlement and activity.
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
-import { addDays } from "@skyscore/engine";
-import { api, errorText, post } from "../../lib/api";
-import { ago, date, ha, naira, nairaShort, STATUS_FILL, words } from "../../lib/format";
-import { useSession } from "../../lib/session";
+import { api } from "../../lib/api";
+import { ago, ha, naira, nairaShort, STATUS_FILL, words } from "../../lib/format";
 import type { Alert, Dealer, EventRow, MapFeature } from "../../lib/types";
-import { Pill, useToast } from "../../components/chrome";
+import { Pill } from "../../components/chrome";
 import { MapView, type MapShape } from "../../components/MapView";
 import { PageHead, useSummary } from "./Layout";
 
 const LEGEND = ["HEALTHY", "WATCH", "STRESS", "FLOOD", "NO_DATA", "REPAID", "REVIEW", "APPROVED", "GHOST", "DECLINED"];
-
-/** Weekly dates from before planting to harvest — the replay stops before any repayment falls due. */
-function seasonWeeks(season: number) {
-  const out: string[] = [];
-  for (let d = `${season}-05-01`; d <= `${season}-10-31`; d = addDays(d, 7)) out.push(d);
-  return out;
-}
-
-function Replay({ current, season }: { current: string; season: number }) {
-  const { user } = useSession();
-  const qc = useQueryClient();
-  const toast = useToast();
-  const weeks = useMemo(() => seasonWeeks(season), [season]);
-  const nearest = weeks.reduce((best, d, i) => (Math.abs(Date.parse(d) - Date.parse(current)) < Math.abs(Date.parse(weeks[best]) - Date.parse(current)) ? i : best), 0);
-  const [idx, setIdx] = useState(nearest);
-  const [busy, setBusy] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const can = user?.role === "officer" || user?.role === "admin";
-  const timer = useRef<number | undefined>(undefined);
-
-  useEffect(() => setIdx(nearest), [nearest]);
-
-  const go = async (i: number, quiet = false) => {
-    setBusy(true);
-    try {
-      const r = await post<{ checked: number; defaulted: number }>("/demo/replay", { date: weeks[i] });
-      await qc.invalidateQueries();
-      if (!quiet) toast(`Season replayed to ${date(weeks[i])}: ${r.checked} loans checked from space.`);
-    } catch (e) {
-      toast(errorText(e), true);
-      setPlaying(false);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!playing) return;
-    let cancelled = false;
-    const step = async (i: number) => {
-      if (cancelled || i >= weeks.length) {
-        setPlaying(false);
-        return;
-      }
-      setIdx(i);
-      await go(i, true);
-      timer.current = window.setTimeout(() => step(i + 1), 700);
-    };
-    void step(idx + 1 < weeks.length ? idx + 1 : 0);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing]);
-
-  return (
-    <div className="stack gap-8" style={{ minWidth: "min(520px, 100%)" }}>
-      <div className="row between gap-12 wrap">
-        <span className="label">Season replay · real satellite data</span>
-        <span className="label num" style={{ padding: "2px 6px", background: "var(--lime)", color: "var(--navy)" }}>
-          {date(weeks[idx])}
-        </span>
-      </div>
-      <div className="row gap-12">
-        <button className="btn small lime" disabled={!can || (busy && !playing)} onClick={() => setPlaying((p) => !p)} title={can ? "" : "Officers can replay the season"}>
-          {playing ? "Pause" : "Play"} <span className="arrow">{playing ? "❚❚" : "▶"}</span>
-        </button>
-        <input
-          type="range"
-          min={0}
-          max={weeks.length - 1}
-          value={idx}
-          disabled={!can || playing}
-          onChange={(e) => setIdx(Number(e.target.value))}
-          onPointerUp={() => void go(idx)}
-          onKeyUp={(e) => (e.key.startsWith("Arrow") ? void go(idx) : undefined)}
-          style={{ flex: 1, accentColor: "var(--navy)" }}
-          aria-label="Season date"
-        />
-      </div>
-      <div className="row between label faint">
-        <span>May · planting</span>
-        <span>Jul · green-up</span>
-        <span>Oct · harvest</span>
-      </div>
-    </div>
-  );
-}
 
 export function Overview() {
   const nav = useNavigate();
@@ -124,7 +33,11 @@ export function Overview() {
   return (
     <div>
       <PageHead label="Portfolio" title="The loan book, from space.">
-        {s && <Replay current={s.demoClock} season={s.season} />}
+        {s && s.settlement.pending > 0 && (
+          <Link className="btn small lime" to="/console/settlement">
+            {s.settlement.pending} payments to settle · {nairaShort(s.settlement.pendingValue)} <span className="arrow">→</span>
+          </Link>
+        )}
       </PageHead>
 
       <section className="ruled cols-4">

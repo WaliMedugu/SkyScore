@@ -1,18 +1,18 @@
-// Start the SkyScore server: load real-satellite snapshots, seed demo data on first run, serve API + web.
-import { serve } from "@hono/node-server";
+// Start the SkyScore server: API and website on one port, connected to Supabase Postgres.
 import { networkInterfaces } from "node:os";
+import { serve } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { config } from "./config.ts";
-import { one } from "./db.ts";
-import { snapshots } from "./satellite.ts";
-import { seedAll } from "./seed/seed.ts";
+import { closeDb, one } from "./db.ts";
+import { refreshPolicy } from "./policy.ts";
 
-const n = snapshots.load();
-if (!one("SELECT 1 FROM users LIMIT 1")) {
-  console.log("First run: creating the demo bank (users, dealers, farmers, a season of loans)…");
-  const t0 = Date.now();
-  const s = await seedAll();
-  console.log(`  ${s.farmers} farmers, ${s.farms} farms, ${s.loans} loans seeded in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+try {
+  await one("SELECT 1");
+  await refreshPolicy(true);
+} catch (e) {
+  console.error(`\n  Can't reach the database: ${e instanceof Error ? e.message : e}`);
+  console.error("  Set DATABASE_URL in .env to the Supabase transaction pooler connection string (port 6543).\n");
+  process.exit(1);
 }
 
 const app = createApp();
@@ -21,14 +21,15 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
     .flat()
     .filter((i) => i && i.family === "IPv4" && !i.internal)
     .map((i) => `http://${i!.address}:${info.port}`);
-  console.log(`\n  SkyScore is up  (${n} real fields on file${config.offline ? ", OFFLINE mode" : ""}${config.sandbox ? ", sandbox" : ""})`);
+  console.log("\n  SkyScore is up");
   console.log(`  Local:    http://localhost:${info.port}`);
-  for (const u of lan) console.log(`  Network:  ${u}   ← use this in the field app`);
+  for (const u of lan) console.log(`  Network:  ${u}`);
   console.log(`  API docs: http://localhost:${info.port}/docs\n`);
 });
 
-const stop = () => {
+const stop = async () => {
   server.close();
+  await closeDb();
   process.exit(0);
 };
 process.on("SIGINT", stop);

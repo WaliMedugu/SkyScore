@@ -6,29 +6,33 @@ import { api } from "../../lib/api";
 import { date } from "../../lib/format";
 import { ROLE_LABEL, useSession } from "../../lib/session";
 import type { Summary } from "../../lib/types";
-import { Clock, Logo, ThemeToggle } from "../../components/chrome";
+import { Clock, Loading, Logo, ThemeToggle } from "../../components/chrome";
 
 export function useSummary() {
   return useQuery({ queryKey: ["summary"], queryFn: () => api<Summary>("/portfolio/summary"), refetchInterval: 15_000 });
 }
 
 export function ConsoleLayout() {
-  const { user, signOut } = useSession();
+  const { user, loading, signOut } = useSession();
   const loc = useLocation();
   const { data: s } = useSummary();
+  if (loading) return <Loading />;
   if (!user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
+  if (user.mustChangePassword) return <Navigate to="/account/password" replace />;
   if (user.role === "dealer") return <Navigate to="/dealer" replace />;
+  const officer = user.role === "officer" || user.role === "admin";
 
-  const items: { to: string; label: string; count?: number; end?: boolean }[] = [
+  const items: { to: string; label: string; count?: number; end?: boolean; show?: boolean }[] = [
     { to: "/console", label: "Overview", end: true },
     { to: "/console/applications", label: "Applications", count: s?.applications.byStatus.REVIEW },
     { to: "/console/loans", label: "Loans" },
     { to: "/console/farmers", label: "Farmers" },
     { to: "/console/alerts", label: "Alerts", count: s?.alertsOpen },
+    { to: "/console/settlement", label: "Settlement", count: s?.settlement.pending, show: officer },
     { to: "/console/dealers", label: "Agro-dealers" },
-    { to: "/console/ussd", label: "USSD *326*77#" },
-    { to: "/console/messages", label: "SMS outbox" },
+    { to: "/console/messages", label: "SMS log" },
     { to: "/console/policy", label: "Credit policy" },
+    { to: "/console/staff", label: "Staff", show: user.role === "admin" },
     { to: "/console/activity", label: "Activity" },
   ];
 
@@ -41,8 +45,8 @@ export function ConsoleLayout() {
         <div className="clock gap-16">
           <Clock />
           {s && (
-            <span className="label hide-sm" style={{ padding: "4px 8px", background: "var(--lime)", color: "var(--navy)" }} title="Business date: the season clock the demo replays">
-              Season {s.season} · {date(s.demoClock)}
+            <span className="label hide-sm" style={{ padding: "4px 8px", background: "var(--lime)", color: "var(--navy)" }} title="Business date (West Africa Time)">
+              {date(s.businessDate)}
             </span>
           )}
         </div>
@@ -52,26 +56,26 @@ export function ConsoleLayout() {
           </span>
           <ThemeToggle />
         </nav>
-        <button className="cta" style={{ border: 0, cursor: "pointer" }} onClick={signOut}>
+        <button className="cta" style={{ border: 0, cursor: "pointer" }} onClick={() => void signOut()}>
           Sign out <span aria-hidden>→</span>
         </button>
       </header>
       <div className="console">
         <aside className="rail" aria-label="Console">
-          {items.map((i) => (
-            <NavLink key={i.to} to={i.to} end={i.end} className={({ isActive }) => (isActive ? "active" : "")}>
-              <span className="t">{i.label}</span>
-              {!!i.count && <span className="count">{i.count}</span>}
-            </NavLink>
-          ))}
+          {items
+            .filter((i) => i.show !== false)
+            .map((i) => (
+              <NavLink key={i.to} to={i.to} end={i.end} className={({ isActive }) => (isActive ? "active" : "")}>
+                <span className="t">{i.label}</span>
+                {!!i.count && <span className="count">{i.count}</span>}
+              </NavLink>
+            ))}
+          <Link to="/account/password">
+            <span className="t">Change password</span>
+          </Link>
           <a href="/docs" target="_blank" rel="noreferrer">
             <span className="t">API reference ↗</span>
           </a>
-          <div className="pad end hide-sm">
-            <p className="faint" style={{ fontSize: 12 }}>
-              Sandbox: accounts, BVN and SMS are simulated. Satellite data is real.
-            </p>
-          </div>
         </aside>
         <main style={{ minWidth: 0 }}>
           <Outlet />

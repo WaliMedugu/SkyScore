@@ -1,4 +1,4 @@
-// Application → offer → consent → loan → vouchers → monitoring → repayment.
+// Application → offer → consent → loan → vouchers → settlement → monitoring → repayment.
 import { randomInt } from "node:crypto";
 import {
   addDays,
@@ -21,61 +21,80 @@ import {
   type Offer,
   type SatelliteBundle,
 } from "@skyscore/engine";
-import { buildBundle } from "@skyscore/satellite";
-import { core, sendSms } from "./adapters.ts";
-import { NO_FARMER, analysisDto, bundleOf, startAnalysis } from "./analysis.ts";
+import { NO_FARMER, analysisDto, bundleOf, fetchBundle, nextSeasonYear, startAnalysis } from "./analysis.ts";
 import { checkPin, hashPin } from "./auth.ts";
 import { config } from "./config.ts";
-import { all, businessDate, json, kvSet, logEvent, now, one, run, tx } from "./db.ts";
+import { all, businessDate, json, logEvent, now, one, run, tx } from "./db.ts";
 import { getPolicy } from "./policy.ts";
-import { http } from "./satellite.ts";
-import { ApiError, conflict, id, naira, notFound, today } from "./util.ts";
-import { farmerProfile, loanMoney, type ApplicationRow, type FarmRow, type FarmerRow, type LoanRow, type VoucherRow } from "./views.ts";
+import { sendSms, sendSmsNow } from "./providers/sms.ts";
+import { ApiError, conflict, id, naira, notFound } from "./util.ts";
+import { farmerProfile, maskPhone, moneyOf, type ApplicationRow, type DealerRow, type FarmRow, type FarmerRow, type LoanRow, type VoucherItem, type VoucherRow } from "./views.ts";
 
 const fmtDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const OPEN_STATES = "('ACTIVE','T2_RELEASED','T2_HELD','RESTRUCTURED','DEFAULTED')";
 
-export function postJournal(loanId: string | null, e: JournalEntry, at = now()) {
-  run("INSERT INTO journal(loan_id, kind, memo, postings, created_at) VALUES(?,?,?,?,?)", loanId, e.kind, e.memo, JSON.stringify(e.postings), at);
+export async function postJournal(loanId: string | null, e: JournalEntry, at = now()) {
+  await run("INSERT INTO journal(loan_id, kind, memo, postings, created_at) VALUES(?,?,?,?,?)", loanId, e.kind, e.memo, JSON.stringify(e.postings), at);
 }
 
-function getFarm(farmId: string) {
-  const f = one<FarmRow>("SELECT * FROM farms WHERE id = ?", farmId);
+export async function getFarm(farmId: string) {
+  const f = await one<FarmRow>("SELECT * FROM farms WHERE id = ?", farmId);
   if (!f) throw notFound("Farm");
   return f;
 }
-function getFarmer(farmerId: string) {
-  const f = one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", farmerId);
+export async function getFarmer(farmerId: string) {
+  const f = await one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", farmerId);
   if (!f) throw notFound("Farmer");
   return f;
 }
-export function getApplication(appId: string) {
-  const a = one<ApplicationRow>("SELECT * FROM applications WHERE id = ?", appId);
+export async function getApplication(appId: string) {
+  const a = await one<ApplicationRow>("SELECT * FROM applications WHERE id = ?", appId);
   if (!a) throw notFound("Application");
   return a;
 }
-export function getLoan(loanId: string) {
-  const l = one<LoanRow>("SELECT * FROM loans WHERE id = ?", loanId);
+export async function getLoan(loanId: string) {
+  const l = await one<LoanRow>("SELECT * FROM loans WHERE id = ?", loanId);
   if (!l) throw notFound("Loan");
   return l;
 }
+export async function getVoucher(code: string) {
+  const v = await one<VoucherRow>("SELECT * FROM vouchers WHERE code = ?", code.trim().toUpperCase());
+  if (!v) throw notFound("Voucher");
+  return v;
+}
 
-/** Applications are judged as at the start of the loan season (history up to the previous harvest). */
-export const decisionDate = (seasonYear: number) => `${seasonYear}-03-01`;
+/**
+ * Applications are judged on the history up to the start of the loan season, or up to today if the
+ * season hasn't started: seasons still in progress never count.
+ */
+export const decisionDate = (seasonYear: number) => {
+  const start = `${seasonYear}-03-01`;
+  const today = businessDate();
+  return start < today ? start : today;
+};
+
+/** The season a new application for this field lends in: the next planting of its crop. */
+export const seasonYearFor = (farm: FarmRow) => nextSeasonYear(businessDate(), farm.planting_month ?? getPolicy().crops[farm.crop].plantMonth);
+
+/** A short reference farmers quote when they pay, e.g. SKR-7K3Q-9XPA. */
+const paymentRef = () => voucherCode().replace(/^SKY/, "SKR");
 
 /* ── Applications ──────────────────────────────────────────────────────── */
 
-export function createApplication(farmId: string, actorId: string, seasonYear = config.loanSeason) {
-  const farm = getFarm(farmId);
-  if (!farm.farmer_id) throw new ApiError(422, "Attach this farm to a farmer before applying.");
-  const open = one<ApplicationRow>(
-    "SELECT * FROM applications WHERE farm_id = ? AND season_year = ? AND status NOT IN ('DECLINED','EXPIRED') LIMIT 1",
+export async function createApplication(farmId: string, actorId: string, seasonYearIn?: number) {
+  const farm = await getFarm(farmId);
+  const seasonYear = seasonYearIn ?? seasonYearFor(farm);
+  const year = Number(businessDate().slice(0, 4));
+  if (seasonYear < year || seasonYear > year + 2) throw new ApiError(422, `Choose a season from ${year} to ${year + 2}.`);
+  const open = await one<ApplicationRow>(
+    "SELECT * FROM applications WHERE farm_id = ? AND season_year = ? AND status NOT IN ('DECLINED','ERROR') LIMIT 1",
     farmId,
     seasonYear,
   );
-  if (open) throw conflict(`This farm already has a ${seasonYear} application (${open.status.toLowerCase()}).`);
+  if (open) throw conflict(`This field already has a ${seasonYear} application (${open.status.toLowerCase()}).`);
 
   const appId = id("app");
-  run(
+  await run(
     "INSERT INTO applications(id, farm_id, farmer_id, status, season_year, created_by, created_at) VALUES(?,?,?,?,?,?,?)",
     appId,
     farmId,
@@ -85,37 +104,37 @@ export function createApplication(farmId: string, actorId: string, seasonYear = 
     actorId,
     now(),
   );
-  logEvent("application", appId, "CREATED", `Application created for ${farm.name}; reading satellite history.`, actorId);
-  const job = startAnalysis({
-    polygon: JSON.parse(farm.polygon),
+  await logEvent("application", appId, "CREATED", `Application for the ${seasonYear} season created for ${farm.name}; reading the satellite history.`, actorId);
+  const job = await startAnalysis({
+    polygon: json(farm.polygon)!,
     farmId,
-    // Serverless requests wait for the score, so there's no audience for a paced replay.
-    paced: !config.serverless,
-    onDone: (analysisId) => {
+    // Requests that wait for the score have no audience for a paced replay.
+    paced: false,
+    onDone: async (analysisId) => {
       try {
-        scoreApplication(appId, analysisId);
+        await scoreApplication(appId, analysisId);
       } catch (e) {
-        logEvent("application", appId, "ERROR", `Scoring failed: ${e instanceof Error ? e.message : e}`);
+        await run("UPDATE applications SET status = 'ERROR' WHERE id = ?", appId);
+        await logEvent("application", appId, "ERROR", `Scoring failed: ${e instanceof Error ? e.message : e}`);
       }
     },
   });
-  run("UPDATE applications SET analysis_id = ? WHERE id = ?", job.analysisId, appId);
-  run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, farmId);
+  await run("UPDATE applications SET analysis_id = ? WHERE id = ?", job.analysisId, appId);
+  await run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, farmId);
   job.listeners.add((e) => {
-    if (e.type === "error") {
-      run("UPDATE applications SET status = 'ERROR' WHERE id = ?", appId);
-      logEvent("application", appId, "ERROR", "Satellite analysis failed; retry from the console.");
-    }
+    if (e.type !== "error") return;
+    void run("UPDATE applications SET status = 'ERROR' WHERE id = ?", appId);
+    void logEvent("application", appId, "ERROR", "Satellite analysis failed; retry from the console.");
   });
-  return { applicationId: appId, jobId: job.id, analysisId: job.analysisId, finished: job.finished };
+  return { applicationId: appId, job, analysisId: job.analysisId, finished: job.finished };
 }
 
 /** Score an application from its finished analysis and set its status. */
-export function scoreApplication(appId: string, analysisId: string) {
-  const app = getApplication(appId);
-  const farm = getFarm(app.farm_id);
-  const farmer = getFarmer(app.farmer_id);
-  const dto = analysisDto(analysisId, {
+export async function scoreApplication(appId: string, analysisId: string) {
+  const app = await getApplication(appId);
+  const farm = await getFarm(app.farm_id);
+  const farmer = await getFarmer(app.farmer_id);
+  const dto = await analysisDto(analysisId, {
     farmer: farmerProfile(farmer),
     asOf: decisionDate(app.season_year),
     crop: farm.crop,
@@ -133,42 +152,44 @@ export function scoreApplication(appId: string, analysisId: string) {
     clearPhotos: dto.clearPhotos,
     photosFound: dto.photosFound,
   };
-  run(
-    "UPDATE applications SET status = ?, analysis_id = ?, score = ?, band = ?, decision = ?, ghost = ?, offer = ?, assessment = ? WHERE id = ?",
-    status,
-    analysisId,
-    score.score,
-    score.band,
-    score.decision,
-    score.ghost ? 1 : 0,
-    JSON.stringify(offer),
-    JSON.stringify(assessment),
-    appId,
-  );
   const crop = getPolicy().crops[farm.crop].label.toLowerCase();
-  logEvent(
-    "application",
-    appId,
-    status,
-    score.ghost ? `Ghost farm: ${score.concerns[0]}` : `SkyScore ${score.score} (band ${score.band}) → ${status.toLowerCase()}.`,
-    null,
-    { score: score.score, band: score.band },
-  );
-  if (status === "APPROVED" && offer?.eligible) {
-    sendSms(farmer.phone, `Good news ${farmer.first_name}! Ecobank SkyScore has approved ${naira(offer.principal)} of inputs for your ${crop} farm. Your agent will confirm with you.`, "APPROVED");
-  } else if (status === "DECLINED") {
-    sendSms(
-      farmer.phone,
-      score.ghost
-        ? `Dear ${farmer.first_name}, we could not find farming activity on the land submitted for your SkyScore application. Please see your agent.`
-        : `Dear ${farmer.first_name}, your SkyScore application can't be approved this season. Your agent can explain how to qualify next season.`,
-      "DECLINED",
+  await tx(async () => {
+    await run(
+      "UPDATE applications SET status = ?, analysis_id = ?, score = ?, band = ?, decision = ?, ghost = ?, offer = ?, assessment = ? WHERE id = ?",
+      status,
+      analysisId,
+      score.score,
+      score.band,
+      score.decision,
+      score.ghost,
+      JSON.stringify(offer),
+      JSON.stringify(assessment),
+      appId,
     );
-  }
+    await logEvent(
+      "application",
+      appId,
+      status,
+      score.ghost ? `Ghost farm: ${score.concerns[0]}` : `SkyScore ${score.score} (band ${score.band}) → ${status.toLowerCase()}.`,
+      null,
+      { score: score.score, band: score.band },
+    );
+    if (status === "APPROVED" && offer?.eligible) {
+      await sendSms(farmer.phone, `Good news ${farmer.first_name}! Ecobank SkyScore has approved ${naira(offer.principal)} of inputs for your ${crop} farm. Your agent will confirm with you.`, "APPROVED");
+    } else if (status === "DECLINED") {
+      await sendSms(
+        farmer.phone,
+        score.ghost
+          ? `Dear ${farmer.first_name}, we could not find farming activity on the land submitted for your SkyScore application. Please see your agent.`
+          : `Dear ${farmer.first_name}, your SkyScore application can't be approved this season. Your agent can explain how to qualify next season.`,
+        "DECLINED",
+      );
+    }
+  });
 }
 
-export function decideApplication(appId: string, action: "approve" | "decline", note: string, officerId: string) {
-  const app = getApplication(appId);
+export async function decideApplication(appId: string, action: "approve" | "decline", note: string, officerId: string | null) {
+  const app = await getApplication(appId);
   if (!["REVIEW", "APPROVED", "DECLINED"].includes(app.status)) throw conflict(`An application that is ${app.status.toLowerCase()} can't be changed.`);
   const offer = json<Offer>(app.offer);
   if (action === "approve") {
@@ -176,56 +197,66 @@ export function decideApplication(appId: string, action: "approve" | "decline", 
     if (!offer?.eligible) throw conflict("There is no eligible offer for this application.");
   }
   const status = action === "approve" ? "APPROVED" : "DECLINED";
-  run("UPDATE applications SET status = ?, officer_id = ?, officer_note = ?, decided_at = ? WHERE id = ?", status, officerId, note, now(), appId);
-  logEvent("application", appId, `OFFICER_${status}`, `Loan officer ${action}d: ${note || "no note"}`, officerId);
-  const farmer = getFarmer(app.farmer_id);
-  if (status === "APPROVED") sendSms(farmer.phone, `Good news ${farmer.first_name}! Your SkyScore input loan of ${naira(offer!.principal)} has been approved by Ecobank.`, "APPROVED");
+  const farmer = await getFarmer(app.farmer_id);
+  await tx(async () => {
+    await run("UPDATE applications SET status = ?, officer_id = ?, officer_note = ?, decided_at = ? WHERE id = ?", status, officerId, note, now(), appId);
+    await logEvent("application", appId, `OFFICER_${status}`, `Loan officer ${action}d: ${note || "no note"}`, officerId);
+    if (status === "APPROVED") await sendSms(farmer.phone, `Good news ${farmer.first_name}! Your SkyScore input loan of ${naira(offer!.principal)} has been approved by Ecobank.`, "APPROVED");
+  });
 }
 
 /** Send the farmer a one-time code to consent to the loan (they read it to the agent). */
-export function sendOtp(appId: string, actorId: string) {
-  const app = getApplication(appId);
+export async function sendOtp(appId: string, actorId: string) {
+  const app = await getApplication(appId);
   if (app.status !== "APPROVED") throw conflict("Only an approved application can be accepted.");
-  const farmer = getFarmer(app.farmer_id);
+  const farmer = await getFarmer(app.farmer_id);
   const offer = json<Offer>(app.offer)!;
   const otp = String(randomInt(100000, 1000000));
-  run("UPDATE applications SET otp_hash = ?, otp_expires = ? WHERE id = ?", hashPin(otp), new Date(Date.now() + 10 * 60_000).toISOString(), appId);
-  sendSms(
+  await sendSmsNow(
     farmer.phone,
     `Your SkyScore code is ${otp}. Give it to your agent ONLY to accept ${naira(offer.principal)} of farm inputs. Ecobank will never ask for your PIN.`,
     "OTP",
   );
-  logEvent("application", appId, "OTP_SENT", `Consent code sent to ${farmer.phone.slice(0, 4)}•••${farmer.phone.slice(-3)}.`, actorId);
-  return { sent: true, to: `${farmer.phone.slice(0, 4)}•••${farmer.phone.slice(-3)}`, sandboxOtp: config.sandbox ? otp : undefined };
+  await run("UPDATE applications SET otp_hash = ?, otp_expires = ? WHERE id = ?", hashPin(otp), new Date(Date.now() + 10 * 60_000).toISOString(), appId);
+  await logEvent("application", appId, "OTP_SENT", `Consent code sent to ${maskPhone(farmer.phone)}.`, actorId);
+  return { sent: true, to: maskPhone(farmer.phone) };
 }
 
-/** Farmer consented: create the loan, open accounts, issue tranche 1 and hold tranche 2. */
-export function acceptApplication(appId: string, otp: string, actorId: string) {
-  const app = getApplication(appId);
+/** Farmer consented with the code from their SMS: create the loan, issue tranche 1, hold tranche 2. */
+export async function acceptApplication(appId: string, otp: string, actorId: string) {
+  const app = await getApplication(appId);
   if (app.status !== "APPROVED") throw conflict("Only an approved application can be accepted.");
   if (!app.otp_hash || !app.otp_expires || app.otp_expires < new Date().toISOString()) throw new ApiError(422, "The code has expired. Send a new one.");
   if (!checkPin(otp, app.otp_hash)) throw new ApiError(422, "That code is wrong. Check the SMS and try again.");
+  return openLoan(app, actorId, "the one-time code from their SMS");
+}
+
+/** Consent signed on the paper loan form at the branch or hub (an officer records the form's reference). */
+export async function acceptInPerson(appId: string, formRef: string, actorId: string) {
+  const app = await getApplication(appId);
+  if (app.status !== "APPROVED") throw conflict("Only an approved application can be accepted.");
+  return openLoan(app, actorId, `a signed consent form (${formRef})`);
+}
+
+async function openLoan(app: ApplicationRow, actorId: string, how: string) {
   const offer = json<Offer>(app.offer)!;
-  const farmer = getFarmer(app.farmer_id);
-  const farm = getFarm(app.farm_id);
-  return tx(() => {
-    const loanId = createLoan(app, offer, farmer, farm, actorId);
-    run("UPDATE applications SET status = 'ACCEPTED', otp_hash = NULL WHERE id = ?", appId);
-    run("UPDATE farmers SET consent_at = COALESCE(consent_at, ?) WHERE id = ?", now(), farmer.id);
-    logEvent("application", appId, "ACCEPTED", `${farmer.first_name} accepted the offer with a one-time code.`, actorId);
+  const farmer = await getFarmer(app.farmer_id);
+  const farm = await getFarm(app.farm_id);
+  return tx(async () => {
+    const loanId = await createLoan(app, offer, farmer, farm, actorId);
+    await run("UPDATE applications SET status = 'ACCEPTED', otp_hash = NULL, otp_expires = NULL WHERE id = ?", app.id);
+    await run("UPDATE farmers SET consent_at = COALESCE(consent_at, ?) WHERE id = ?", now(), farmer.id);
+    await logEvent("application", app.id, "ACCEPTED", `${farmer.first_name} accepted the offer with ${how}.`, actorId);
     return loanId;
   });
 }
 
-export function createLoan(app: ApplicationRow, offer: Offer, farmer: FarmerRow, farm: FarmRow, actorId: string | null, at = businessNow()) {
+export async function createLoan(app: ApplicationRow, offer: Offer, farmer: FarmerRow, farm: FarmRow, actorId: string | null, at = now()) {
   const loanId = id("loan");
-  const acc = core.openAccount("farmer", farmer.id, `${farmer.first_name} ${farmer.last_name}`);
-  run("UPDATE farmers SET account_no = ? WHERE id = ?", acc.account_no, farmer.id);
-  let state: LoanState = "OFFERED";
-  state = nextState(state, "ACCEPT");
-  run(
+  const state: LoanState = nextState("OFFERED", "ACCEPT");
+  await run(
     `INSERT INTO loans(id, application_id, farmer_id, farm_id, state, crop, principal, interest, insurance, total, tranche1, tranche2,
-       season_year, planting_date, due_date, health, replay_date, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       season_year, planting_date, due_date, payment_ref, health, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     loanId,
     app.id,
     farmer.id,
@@ -241,15 +272,15 @@ export function createLoan(app: ApplicationRow, offer: Offer, farmer: FarmerRow,
     app.season_year,
     offer.plantingDate,
     offer.dueDate,
+    paymentRef(),
     "NO_DATA",
-    demoClock(),
     at,
     at,
   );
   const L = getPolicy().lending;
-  const items = (t: 1 | 2) => offer.items.filter((i) => i.tranche === t).map((i) => ({ name: i.name, unit: i.unit, qty: i.qty, amount: i.amount }));
+  const items = (t: 1 | 2): VoucherItem[] => offer.items.filter((i) => i.tranche === t).map((i) => ({ name: i.name, unit: i.unit, qty: i.qty, amount: i.amount }));
   const t1 = voucherCode();
-  run(
+  await run(
     "INSERT INTO vouchers(code, loan_id, tranche, amount, items, status, issued_at, expires_at) VALUES(?,?,?,?,?,?,?,?)",
     t1,
     loanId,
@@ -261,116 +292,197 @@ export function createLoan(app: ApplicationRow, offer: Offer, farmer: FarmerRow,
     addDays(at.slice(0, 10), L.voucherValidityDays),
   );
   if (offer.tranche2 > 0) {
-    run("INSERT INTO vouchers(code, loan_id, tranche, amount, items, status) VALUES(?,?,?,?,?,?)", voucherCode(), loanId, 2, offer.tranche2, JSON.stringify(items(2)), "HELD");
+    await run("INSERT INTO vouchers(code, loan_id, tranche, amount, items, status) VALUES(?,?,?,?,?,?)", voucherCode(), loanId, 2, offer.tranche2, JSON.stringify(items(2)), "HELD");
   }
   const list = items(1).map((i) => `${i.qty} x ${i.name}`).join(", ");
-  sendSms(farmer.phone, `Your Ecobank input voucher is ${t1}: ${list}. Show it at any SkyScore agro-dealer. Valid ${L.voucherValidityDays} days.`, "VOUCHER");
-  logEvent("loan", loanId, "CREATED", `Loan ${naira(offer.principal)} created; tranche 1 voucher ${t1} issued, tranche 2 held until the crop greens up.`, actorId);
+  await sendSms(farmer.phone, `Your Ecobank input voucher is ${t1}: ${list}. Show it at any SkyScore agro-dealer. Valid ${L.voucherValidityDays} days.`, "VOUCHER");
+  await logEvent("loan", loanId, "CREATED", `Loan ${naira(offer.principal)} created; tranche 1 voucher ${t1} issued, tranche 2 held until the crop greens up.`, actorId);
   return loanId;
 }
 
-/* ── Vouchers ──────────────────────────────────────────────────────────── */
+/* ── Vouchers and dealer settlement ────────────────────────────────────── */
 
-export function getVoucher(code: string) {
-  const v = one<VoucherRow>("SELECT * FROM vouchers WHERE code = ?", code.trim().toUpperCase());
-  if (!v) throw notFound("Voucher");
-  return v;
-}
-
-/** A dealer hands over the inputs: the dealer is paid, the farmer's loan is drawn. */
-export function redeemVoucher(code: string, dealerId: string, actorId: string | null, at = businessNow()) {
-  const v = getVoucher(code);
+/** A dealer hands over the inputs: the loan is drawn and the bank is instructed to pay the dealer. */
+export async function redeemVoucher(code: string, dealerId: string, actorId: string | null, at = now()) {
+  const v = await getVoucher(code);
   if (v.status === "HELD") throw conflict("This voucher is on hold: the satellite hasn't confirmed the crop yet.");
   if (v.status !== "ISSUED") throw conflict(`This voucher was already ${v.status.toLowerCase()}.`);
-  if (v.expires_at && v.expires_at < at.slice(0, 10)) throw conflict("This voucher has expired.");
-  const dealer = one<{ id: string; name: string; account_no: string }>("SELECT * FROM dealers WHERE id = ?", dealerId);
-  if (!dealer) throw notFound("Dealer");
-  const loan = getLoan(v.loan_id);
-  const farmer = getFarmer(loan.farmer_id);
-  return tx(() => {
-    postJournal(loan.id, voucherRedeemed(loan.id, dealer.id, v.amount, v.code), at);
-    postJournal(loan.id, dealerPaid(dealer.id, v.amount, v.code), at);
-    core.credit(dealer.account_no, v.amount, `SkyScore voucher ${v.code}`);
-    run("UPDATE vouchers SET status = 'REDEEMED', dealer_id = ?, redeemed_at = ?, settled_at = ? WHERE code = ?", dealer.id, at, at, v.code);
+  if (v.expires_at && v.expires_at < businessDate()) throw conflict("This voucher has expired.");
+  const dealer = await one<DealerRow>("SELECT * FROM dealers WHERE id = ?", dealerId);
+  if (!dealer || !dealer.active) throw notFound("Agro-dealer");
+  const loan = await getLoan(v.loan_id);
+  const farmer = await getFarmer(loan.farmer_id);
+  const payoutId = id("pay");
+  await tx(async () => {
+    // Only one redemption can win if two dealers scan the same code at once.
+    const claimed = await run("UPDATE vouchers SET status = 'REDEEMED', dealer_id = ?, redeemed_at = ? WHERE code = ? AND status = 'ISSUED'", dealer.id, at, v.code);
+    if (!claimed.changes) throw conflict("This voucher was just redeemed.");
+    await postJournal(loan.id, voucherRedeemed(loan.id, dealer.id, v.amount, v.code), at);
+    await run(
+      `INSERT INTO payouts(id, kind, loan_id, dealer_id, voucher_code, amount, beneficiary_name, bank_name, account_no, status, created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+      payoutId,
+      "DEALER_PAYOUT",
+      loan.id,
+      dealer.id,
+      v.code,
+      v.amount,
+      dealer.account_name ?? dealer.name,
+      dealer.bank_name,
+      dealer.account_no,
+      "PENDING",
+      at,
+    );
     if (v.tranche === 1) {
-      postJournal(loan.id, feesCharged(loan.id, loan.interest, loan.insurance), at);
-      run("UPDATE loans SET state = ?, updated_at = ? WHERE id = ?", nextState(loan.state as LoanState, "REDEEM_T1"), at, loan.id);
+      await postJournal(loan.id, feesCharged(loan.id, loan.interest, loan.insurance), at);
+      await run("UPDATE loans SET state = ?, updated_at = ? WHERE id = ?", nextState(loan.state as LoanState, "REDEEM_T1"), at, loan.id);
     }
-    sendSms(farmer.phone, `${dealer.name} has given you your SkyScore inputs (voucher ${v.code}, ${naira(v.amount)}). Good farming!`, "REDEEMED");
-    logEvent("loan", loan.id, "VOUCHER_REDEEMED", `${dealer.name} redeemed tranche ${v.tranche} voucher ${v.code} (${naira(v.amount)}); dealer paid into ${dealer.account_no}.`, actorId);
-    return { code: v.code, amount: v.amount, dealer: dealer.name, settledTo: dealer.account_no };
+    await sendSms(farmer.phone, `${dealer.name} has given you your SkyScore inputs (voucher ${v.code}, ${naira(v.amount)}). Good farming!`, "REDEEMED");
+    await logEvent("loan", loan.id, "VOUCHER_REDEEMED", `${dealer.name} redeemed tranche ${v.tranche} voucher ${v.code} (${naira(v.amount)}); payment instruction ${payoutId} sent to the bank.`, actorId);
   });
+  return { code: v.code, amount: v.amount, dealer: dealer.name, payout: { id: payoutId, status: "PENDING" as const } };
 }
 
-/* ── Monitoring (real "today" or a replayed date) ─────────────────────── */
+export interface PayoutRow {
+  id: string;
+  kind: "DEALER_PAYOUT" | "INSURANCE_CLAIM";
+  loan_id: string | null;
+  dealer_id: string | null;
+  voucher_code: string | null;
+  amount: number;
+  beneficiary_name: string | null;
+  bank_name: string | null;
+  account_no: string | null;
+  status: "PENDING" | "SETTLED" | "FAILED";
+  bank_reference: string | null;
+  note: string | null;
+  settled_by: string | null;
+  settled_at: string | null;
+  created_at: string;
+}
 
-/** The business date: a replayable season clock in demo mode, otherwise today. */
-export const demoClock = businessDate;
+export async function listPayouts(status?: string) {
+  const where = status && /^[A-Z]+$/.test(status) ? "WHERE p.status = ?" : "";
+  return all<PayoutRow & { dealer_name: string | null; settled_by_name: string | null }>(
+    `SELECT p.*, d.name AS dealer_name, s.full_name AS settled_by_name FROM payouts p
+     LEFT JOIN dealers d ON d.id = p.dealer_id LEFT JOIN profiles s ON s.id = p.settled_by
+     ${where} ORDER BY p.created_at DESC LIMIT 500`,
+    ...(where ? [status] : []),
+  );
+}
 
-/** Timestamp for business events (redemptions, repayments) on the business date. */
-export const businessNow = now;
+/** Bank staff confirm (or reject) a payment instruction with the bank's own reference. */
+export async function settlePayout(payoutId: string, outcome: "SETTLED" | "FAILED", bankReference: string | undefined, note: string | undefined, actorId: string | null) {
+  const p = await one<PayoutRow>("SELECT * FROM payouts WHERE id = ?", payoutId);
+  if (!p) throw notFound("Payment instruction");
+  if (p.status === "SETTLED") throw conflict("This payment is already settled.");
+  if (outcome === "SETTLED" && !bankReference?.trim()) throw new ApiError(422, "Enter the bank's transaction reference.");
+  const at = now();
+  await tx(async () => {
+    await run(
+      "UPDATE payouts SET status = ?, bank_reference = ?, note = ?, settled_by = ?, settled_at = ? WHERE id = ?",
+      outcome,
+      bankReference?.trim() || null,
+      note?.trim() || null,
+      actorId,
+      at,
+      payoutId,
+    );
+    if (outcome === "SETTLED" && p.kind === "DEALER_PAYOUT" && p.dealer_id && p.voucher_code) {
+      await postJournal(p.loan_id, dealerPaid(p.dealer_id, p.amount, p.voucher_code), at);
+      await run("UPDATE vouchers SET settled_at = ? WHERE code = ?", at, p.voucher_code);
+    }
+    await logEvent(
+      p.loan_id ? "loan" : "payout",
+      p.loan_id ?? p.id,
+      outcome === "SETTLED" ? "PAYOUT_SETTLED" : "PAYOUT_FAILED",
+      `${p.kind === "DEALER_PAYOUT" ? "Dealer payment" : "Insurance claim"} ${p.id} of ${naira(p.amount)} ${outcome === "SETTLED" ? `settled (ref ${bankReference})` : `failed${note ? `: ${note}` : ""}`}.`,
+      actorId,
+    );
+  });
+  return one<PayoutRow>("SELECT * FROM payouts WHERE id = ?", payoutId);
+}
 
-/** The bundle that covers a loan's season: the farm's latest analysis, refreshed if it ends too early. */
+const csvCell = (v: unknown) => {
+  const s = v === null || v === undefined ? "" : String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+/** Pending payment instructions as CSV, for the bank's payment system. */
+export async function payoutsCsv(status = "PENDING") {
+  const rows = await listPayouts(status);
+  const head = ["instruction_id", "kind", "beneficiary", "bank", "account_no", "amount_ngn", "voucher", "loan", "created_at"];
+  const lines = rows.map((r) => [r.id, r.kind, r.beneficiary_name ?? r.dealer_name, r.bank_name, r.account_no, r.amount, r.voucher_code, r.loan_id, r.created_at].map(csvCell).join(","));
+  return [head.join(","), ...lines].join("\n");
+}
+
+/* ── Monitoring ────────────────────────────────────────────────────────── */
+
+/** The bundle that covers a loan's season: the field's latest analysis, topped up with photos newer than 3 days. */
 async function seasonBundle(loan: LoanRow, asOf: string): Promise<SatelliteBundle> {
-  const farm = getFarm(loan.farm_id);
-  let b = farm.analysis_id ? bundleOf(farm.analysis_id) : null;
-  if (!b) throw new ApiError(503, "This farm has no satellite analysis yet.");
+  const farm = await getFarm(loan.farm_id);
+  let b = farm.analysis_id ? await bundleOf(farm.analysis_id) : null;
+  if (!b) throw new ApiError(503, "This field has no satellite analysis yet.");
   const covered = b.fetchedAt.slice(0, 10);
-  if (covered < asOf && !config.offline) {
-    // Pull the newest photos for this season and merge them in.
-    const fresh = await buildBundle(http, JSON.parse(farm.polygon), { asOf: today(), fromYear: loan.season_year });
+  if (addDays(covered, 3) < asOf) {
+    const fresh = await fetchBundle(json(farm.polygon)!, { asOf, fromYear: loan.season_year, denseFromYear: loan.season_year });
     const seen = new Set(b.optical.map((o) => o.sceneId));
-    b = { ...b, optical: [...b.optical, ...fresh.optical.filter((o) => !seen.has(o.sceneId))], radar: [...b.radar, ...fresh.radar], fetchedAt: fresh.fetchedAt };
-    run("UPDATE analyses SET bundle = ? WHERE id = ?", JSON.stringify(b), farm.analysis_id);
+    const seenRadar = new Set(b.radar.map((r) => r.sceneId));
+    b = {
+      ...b,
+      optical: [...b.optical, ...fresh.optical.filter((o) => !seen.has(o.sceneId))],
+      radar: [...b.radar, ...fresh.radar.filter((r) => !seenRadar.has(r.sceneId))],
+      fetchedAt: fresh.fetchedAt,
+    };
+    await run("UPDATE analyses SET bundle = ? WHERE id = ?", JSON.stringify(b), farm.analysis_id);
   }
   return b;
 }
 
 /** NDVI of the bare field before this season's planting, from the application's season analysis. */
-function seasonPreMin(loan: LoanRow): number | null {
-  const app = getApplication(loan.application_id);
+async function seasonPreMin(loan: LoanRow): Promise<number | null> {
+  const app = await getApplication(loan.application_id);
   return json<{ seasons: { year: number; preMin: number | null }[] }>(app.assessment)?.seasons.find((s) => s.year === loan.season_year)?.preMin ?? null;
 }
 
 export async function monitorLoan(loanId: string, asOfIn?: string, actorId: string | null = null): Promise<MonitorResult> {
-  const loan = getLoan(loanId);
-  const asOf = asOfIn ?? demoClock();
+  const loan = await getLoan(loanId);
+  const asOf = asOfIn ?? businessDate();
   const b = await seasonBundle(loan, asOf);
-  const m = monitorField({ crop: loan.crop, plantingDate: loan.planting_date, asOf, optical: b.optical, radar: b.radar, preMin: seasonPreMin(loan), policy: getPolicy() });
-  applyMonitor(loan, m, actorId);
+  const m = monitorField({ crop: loan.crop, plantingDate: loan.planting_date, asOf, optical: b.optical, radar: b.radar, preMin: await seasonPreMin(loan), policy: getPolicy() });
+  await applyMonitor(loan, m, actorId);
   return m;
 }
 
-/** Act on a monitoring result: release/hold tranche 2, raise alerts, insurance, reminders. */
-export function applyMonitor(loan: LoanRow, m: MonitorResult, actorId: string | null) {
-  const farmer = getFarmer(loan.farmer_id);
-  const at = `${m.asOf}T09:00:00.000Z`;
-  tx(() => {
-    run("UPDATE loans SET monitor = ?, health = ?, replay_date = ?, updated_at = ? WHERE id = ?", JSON.stringify(m), m.health, m.asOf, now(), loan.id);
-    const t2 = one<VoucherRow>("SELECT * FROM vouchers WHERE loan_id = ? AND tranche = 2", loan.id);
+/** Act on a monitoring result: release or hold tranche 2, raise and clear alerts, file insurance claims, send reminders. */
+export async function applyMonitor(loan: LoanRow, m: MonitorResult, actorId: string | null) {
+  const farmer = await getFarmer(loan.farmer_id);
+  const at = now();
+  await tx(async () => {
+    await run("UPDATE loans SET monitor = ?, health = ?, monitored_at = ?, updated_at = ? WHERE id = ?", JSON.stringify(m), m.health, at, at, loan.id);
+    const t2 = await one<VoucherRow>("SELECT * FROM vouchers WHERE loan_id = ? AND tranche = 2", loan.id);
     const state = loan.state as LoanState;
     if (m.trancheAction === "RELEASE" && t2?.status === "HELD" && (state === "ACTIVE" || state === "T2_HELD")) {
-      run("UPDATE vouchers SET status = 'ISSUED', issued_at = ?, expires_at = ? WHERE code = ?", at, addDays(m.asOf, getPolicy().lending.voucherValidityDays), t2.code);
-      run("UPDATE loans SET state = ? WHERE id = ?", nextState(state, "RELEASE_T2"), loan.id);
-      const list = (JSON.parse(t2.items) as { qty: number; name: string }[]).map((i) => `${i.qty} x ${i.name}`).join(", ");
-      sendSms(farmer.phone, `Satellites confirm your crop is up! Tranche 2 voucher ${t2.code} is ready: ${list}.`, "TRANCHE");
-      logEvent("loan", loan.id, "T2_RELEASED", `Green-up verified from space on ${m.latestDate ?? m.asOf}; tranche 2 voucher ${t2.code} released.`, actorId);
+      await run("UPDATE vouchers SET status = 'ISSUED', issued_at = ?, expires_at = ? WHERE code = ?", at, addDays(m.asOf, getPolicy().lending.voucherValidityDays), t2.code);
+      await run("UPDATE loans SET state = ? WHERE id = ?", nextState(state, "RELEASE_T2"), loan.id);
+      const list = (json<VoucherItem[]>(t2.items) ?? []).map((i) => `${i.qty} x ${i.name}`).join(", ");
+      await sendSms(farmer.phone, `Satellites confirm your crop is up! Tranche 2 voucher ${t2.code} is ready: ${list}.`, "TRANCHE");
+      await logEvent("loan", loan.id, "T2_RELEASED", `Green-up verified from space on ${m.latestDate ?? m.asOf}; tranche 2 voucher ${t2.code} released.`, actorId);
     }
     if (m.trancheAction === "HOLD" && state === "ACTIVE") {
-      run("UPDATE loans SET state = ? WHERE id = ?", nextState(state, "HOLD_T2"), loan.id);
-      logEvent("loan", loan.id, "T2_HELD", "No green-up detected; tranche 2 held and an agent visit requested.", actorId);
+      await run("UPDATE loans SET state = ? WHERE id = ?", nextState(state, "HOLD_T2"), loan.id);
+      await logEvent("loan", loan.id, "T2_HELD", "No green-up detected; tranche 2 held and an agent visit requested.", actorId);
     }
     // Conditions that can clear themselves (the crop came up, or recovered) close their open alerts.
     for (const type of ["NO_GREENUP", "UNVERIFIED", "STRESS"]) {
       if (m.alerts.some((a) => a.type === type)) continue;
-      const cleared = run("UPDATE alerts SET status = 'RESOLVED', ack_at = ? WHERE loan_id = ? AND type = ? AND status = 'OPEN'", at, loan.id, type);
-      if (cleared.changes) logEvent("loan", loan.id, `CLEARED_${type}`, `Cleared from space on ${fmtDate(m.asOf)}: ${m.summary}`, actorId);
+      const cleared = await run("UPDATE alerts SET status = 'RESOLVED', ack_at = ? WHERE loan_id = ? AND type = ? AND status = 'OPEN'", at, loan.id, type);
+      if (cleared.changes) await logEvent("loan", loan.id, `CLEARED_${type}`, `Cleared from space on ${fmtDate(m.asOf)}: ${m.summary}`, actorId);
     }
     for (const a of m.alerts) {
       if (a.type === "NO_DATA") continue;
-      const exists = one("SELECT 1 FROM alerts WHERE loan_id = ? AND type = ? AND status = 'OPEN'", loan.id, a.type);
-      if (exists) continue;
-      run(
+      if (await one("SELECT 1 FROM alerts WHERE loan_id = ? AND type = ? AND status = 'OPEN'", loan.id, a.type)) continue;
+      await run(
         "INSERT INTO alerts(id, loan_id, farm_id, type, severity, title, detail, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         id("alr"),
         loan.id,
@@ -382,60 +494,57 @@ export function applyMonitor(loan: LoanRow, m: MonitorResult, actorId: string | 
         "OPEN",
         at,
       );
-      logEvent("loan", loan.id, `ALERT_${a.type}`, a.title + ": " + a.detail, actorId);
+      await logEvent("loan", loan.id, `ALERT_${a.type}`, `${a.title}: ${a.detail}`, actorId);
       if (a.type === "FLOOD") {
-        const paid = one("SELECT 1 FROM journal WHERE loan_id = ? AND kind = 'INSURANCE_CLAIM'", loan.id);
-        const { outstanding } = loanMoney(loan);
-        if (!paid && outstanding > 0) {
-          const payout = Math.min(outstanding, Math.round(loan.principal * 0.5));
-          postJournal(loan.id, insuranceClaim(loan.id, payout, "flood detected by satellite"), at);
-          sendSms(farmer.phone, `Satellites detected flooding on your farm. Your SkyScore insurance has paid ${naira(payout)} towards your loan.`, "ALERT");
+        const claimed = await one("SELECT 1 FROM journal WHERE loan_id = ? AND kind = 'INSURANCE_CLAIM'", loan.id);
+        const { outstanding } = await moneyOf(loan.id);
+        if (!claimed && outstanding > 0) {
+          const amount = Math.min(outstanding, Math.round(loan.principal * 0.5));
+          await postJournal(loan.id, insuranceClaim(loan.id, amount, "flood detected by satellite"), at);
+          await run(
+            "INSERT INTO payouts(id, kind, loan_id, amount, beneficiary_name, status, note, created_at) VALUES(?,?,?,?,?,?,?,?)",
+            id("pay"),
+            "INSURANCE_CLAIM",
+            loan.id,
+            amount,
+            "Crop insurance partner",
+            "PENDING",
+            `Parametric flood claim: ${a.detail}`.slice(0, 300),
+            at,
+          );
+          await sendSms(farmer.phone, `Satellites detected flooding on your farm. Your SkyScore insurance has paid ${naira(amount)} towards your loan.`, "ALERT");
         }
       } else if (a.type === "STRESS") {
-        sendSms(farmer.phone, `Your ${loan.crop} looks stressed from space. Check for pests, weeds or water-logging; your agent will call you.`, "ALERT");
+        await sendSms(farmer.phone, `Your ${loan.crop} looks stressed from space. Check for pests, weeds or water-logging; your agent will call you.`, "ALERT");
       } else if (a.type === "HARVEST") {
-        const { outstanding } = loanMoney(loan);
-        if (outstanding > 0) sendSms(farmer.phone, `Harvest time! Your SkyScore loan balance is ${naira(outstanding)}, due ${fmtDate(loan.due_date)}. Dial ${config.ussdCode} to repay.`, "REMINDER");
+        const { outstanding } = await moneyOf(loan.id);
+        if (outstanding > 0) await sendSms(farmer.phone, `Harvest time! Your SkyScore loan balance is ${naira(outstanding)}, due ${fmtDate(loan.due_date)}. ${payHow(loan)}`, "REMINDER");
       } else if (a.type === "NO_GREENUP") {
-        sendSms(farmer.phone, `We can't see a crop on your farm yet, so tranche 2 is on hold. Your agent will visit.`, "ALERT");
+        await sendSms(farmer.phone, "We can't see a crop on your farm yet, so tranche 2 is on hold. Your agent will visit.", "ALERT");
       }
     }
   });
 }
 
-/** Set the demo clock and re-run monitoring for every open loan (the season replay). */
-export async function replayTo(date: string, actorId: string | null) {
-  if (!config.demoClock) throw conflict("The season clock is off on this server (SKYSCORE_DEMO_CLOCK=0).");
-  kvSet("demoClock", date);
-  const loans = all<LoanRow>(
-    "SELECT * FROM loans WHERE state IN ('ACTIVE','T2_RELEASED','T2_HELD','RESTRUCTURED','DEFAULTED') AND season_year <= ? ORDER BY created_at",
-    Number(date.slice(0, 4)),
-  );
-  const results: { loanId: string; health: string; stage: string }[] = [];
-  for (const l of loans) {
-    try {
-      const m = await monitorLoan(l.id, date, actorId);
-      results.push({ loanId: l.id, health: m.health, stage: m.stage });
-    } catch {
-      /* skip loans without data */
-    }
-  }
-  const defaulted = sweepOverdue(date, actorId);
-  logEvent("system", "demo", "REPLAY", `Season replayed to ${fmtDate(date)}: ${results.length} loans checked from space.`, actorId);
-  return { date, checked: results.length, defaulted, results };
+/** How a farmer pays: the collection account and the loan's reference. */
+export function payHow(loan: Pick<LoanRow, "payment_ref">) {
+  const c = config.collection;
+  return c.accountNo
+    ? `Pay to ${c.bank} ${c.accountNo} (${c.accountName}), reference ${loan.payment_ref}.`
+    : `Pay at any Ecobank branch quoting reference ${loan.payment_ref}.`;
 }
 
 /** Loans still owing after their due date (which already includes the grace period) move to DEFAULTED. */
-export function sweepOverdue(date: string, actorId: string | null) {
-  const late = all<LoanRow>("SELECT * FROM loans WHERE state IN ('ACTIVE','T2_RELEASED','T2_HELD','RESTRUCTURED') AND due_date < ?", date);
+export async function sweepOverdue(date: string, actorId: string | null) {
+  const late = await all<LoanRow>("SELECT * FROM loans WHERE state IN ('ACTIVE','T2_RELEASED','T2_HELD','RESTRUCTURED') AND due_date < ?", date);
   let n = 0;
   for (const l of late) {
-    const { outstanding } = loanMoney(l);
+    const { outstanding } = await moneyOf(l.id);
     if (outstanding <= 0) continue;
-    const farmer = getFarmer(l.farmer_id);
-    tx(() => {
-      run("UPDATE loans SET state = ?, updated_at = ? WHERE id = ?", nextState(l.state as LoanState, "DEFAULT"), now(), l.id);
-      run(
+    const farmer = await getFarmer(l.farmer_id);
+    await tx(async () => {
+      await run("UPDATE loans SET state = ?, updated_at = ? WHERE id = ?", nextState(l.state as LoanState, "DEFAULT"), now(), l.id);
+      await run(
         "INSERT INTO alerts(id, loan_id, farm_id, type, severity, title, detail, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         id("alr"),
         l.id,
@@ -445,28 +554,72 @@ export function sweepOverdue(date: string, actorId: string | null) {
         "Repayment overdue",
         `${naira(outstanding)} still owed after the ${fmtDate(l.due_date)} due date.`,
         "OPEN",
-        `${date}T09:00:00.000Z`,
+        now(),
       );
-      sendSms(farmer.phone, `Your SkyScore loan of ${naira(outstanding)} is overdue. Dial ${config.ussdCode} to repay or talk to your agent about a plan.`, "REMINDER");
-      logEvent("loan", l.id, "DEFAULTED", `Overdue: ${naira(outstanding)} owed after ${fmtDate(l.due_date)}.`, actorId);
+      await sendSms(farmer.phone, `Your SkyScore loan of ${naira(outstanding)} is overdue. ${payHow(l)} Or talk to your agent about a plan.`, "REMINDER");
+      await logEvent("loan", l.id, "DEFAULTED", `Overdue: ${naira(outstanding)} owed after ${fmtDate(l.due_date)}.`, actorId);
     });
     n++;
   }
   return n;
 }
 
-/** The season so far for one loan: observed greenness, the healthy-crop curve and photos, up to the business date. */
-export function seasonChart(loan: LoanRow) {
-  const farm = getFarm(loan.farm_id);
-  const b = farm.analysis_id ? bundleOf(farm.analysis_id) : null;
+/** Vouchers nobody collected before their expiry date. Nothing was disbursed for them, so the ledger is unchanged. */
+export async function expireVouchers(date: string) {
+  const stale = await all<{ code: string; loan_id: string; tranche: number; expires_at: string }>(
+    "SELECT code, loan_id, tranche, expires_at FROM vouchers WHERE status = 'ISSUED' AND expires_at < ?",
+    date,
+  );
+  for (const v of stale) {
+    await tx(async () => {
+      await run("UPDATE vouchers SET status = 'EXPIRED' WHERE code = ? AND status = 'ISSUED'", v.code);
+      await logEvent("loan", v.loan_id, "VOUCHER_EXPIRED", `Tranche ${v.tranche} voucher ${v.code} expired uncollected on ${fmtDate(v.expires_at)}.`, null);
+    });
+  }
+  return stale.length;
+}
+
+/** The daily run: check open loans from space (stalest first, within a time budget), then sweep overdue loans. */
+export async function runDailyChecks(budgetMs = 240_000) {
+  const started = Date.now();
+  const today = businessDate();
+  const loans = await all<LoanRow>(
+    `SELECT * FROM loans WHERE state IN ${OPEN_STATES} AND (monitored_at IS NULL OR monitored_at < now() - interval '20 hours') ORDER BY monitored_at NULLS FIRST LIMIT 500`,
+  );
+  const results: { loanId: string; health?: string; error?: string }[] = [];
+  for (const l of loans) {
+    if (Date.now() - started > budgetMs) break;
+    try {
+      const m = await monitorLoan(l.id, today, null);
+      results.push({ loanId: l.id, health: m.health });
+    } catch (e) {
+      results.push({ loanId: l.id, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  const defaulted = await sweepOverdue(today, null);
+  const expired = await expireVouchers(today);
+  await logEvent(
+    "system",
+    "cron",
+    "DAILY_CHECKS",
+    `${results.filter((r) => !r.error).length} of ${loans.length} loans checked from space; ${defaulted} moved to overdue; ${expired} vouchers expired.`,
+    null,
+  );
+  return { date: today, due: loans.length, checked: results.filter((r) => !r.error).length, failed: results.filter((r) => r.error).length, defaulted, expired, results };
+}
+
+/** The season so far for one loan: observed greenness, the healthy-crop curve and photos, up to today. */
+export async function seasonChart(loan: LoanRow) {
+  const farm = await getFarm(loan.farm_id);
+  const b = farm.analysis_id ? await bundleOf(farm.analysis_id) : null;
   if (!b) return null;
   const policy = getPolicy();
-  const upTo = loan.replay_date ?? demoClock();
+  const upTo = businessDate();
   const from = addDays(loan.planting_date, -60);
   const to = loan.due_date;
   const clear = new Set(usableOptical(b.optical, policy).map((o) => o.sceneId));
   const inWindow = (d: string) => d >= from && d <= to && d <= upTo;
-  const pre = seasonPreMin(loan) ?? 0.2;
+  const pre = (await seasonPreMin(loan)) ?? 0.2;
   const weeks = Math.ceil((policy.crops[loan.crop].maturityDays + 30) / 7);
   // The healthy-crop curve starts when the photos say the crop went in (or the agreed date).
   const planted = json<MonitorResult>(loan.monitor)?.plantedAround ?? loan.planting_date;
@@ -483,68 +636,90 @@ export function seasonChart(loan: LoanRow) {
       .filter((r) => inWindow(r.date))
       .map((r) => ({ date: r.date, rvi: r.rvi, vhDb: r.vhDb, vvDb: r.vvDb })),
     expected: Array.from({ length: weeks + 1 }, (_, w) => ({ date: addDays(planted, w * 7), ndvi: Math.round(expectedNdvi(loan.crop, w, pre, policy) * 1000) / 1000 })),
-    // Season time-lapse: the same evenly spread photos the snapshot builder saves, up to the business date.
     frames: seasonFrames(b, policy, loan.season_year).filter((f) => f.date <= upTo),
-    snapshotKey: farm.snapshot_key,
   };
 }
 
 /** Re-score an application (after a policy change), or restart its satellite analysis if that failed. */
-export function rescoreApplication(appId: string, actorId: string) {
-  const app = getApplication(appId);
+export async function rescoreApplication(appId: string, actorId: string) {
+  const app = await getApplication(appId);
   if (app.status === "ACCEPTED") throw conflict("This application has already become a loan.");
   if (app.status === "ANALYZING") throw conflict("Still reading the satellite history for this field.");
-  const done = app.analysis_id ? one<{ status: string }>("SELECT status FROM analyses WHERE id = ?", app.analysis_id)?.status === "done" : false;
+  const done = app.analysis_id ? (await one<{ status: string }>("SELECT status FROM analyses WHERE id = ?", app.analysis_id))?.status === "done" : false;
   if (done) {
-    scoreApplication(app.id, app.analysis_id!);
-    logEvent("application", app.id, "RESCORED", "Re-scored with the current credit policy.", actorId);
+    await scoreApplication(app.id, app.analysis_id!);
+    await logEvent("application", app.id, "RESCORED", "Re-scored with the current credit policy.", actorId);
     return { jobId: null, finished: Promise.resolve() };
   }
-  const farm = getFarm(app.farm_id);
-  run("UPDATE applications SET status = 'ANALYZING' WHERE id = ?", app.id);
-  const job = startAnalysis({ polygon: JSON.parse(farm.polygon), farmId: farm.id, fresh: true, paced: !config.serverless, onDone: (aid) => scoreApplication(app.id, aid) });
-  run("UPDATE applications SET analysis_id = ? WHERE id = ?", job.analysisId, app.id);
-  run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, farm.id);
+  const farm = await getFarm(app.farm_id);
+  await run("UPDATE applications SET status = 'ANALYZING' WHERE id = ?", app.id);
+  const job = await startAnalysis({ polygon: json(farm.polygon)!, farmId: farm.id, fresh: true, paced: false, onDone: (aid) => scoreApplication(app.id, aid) });
+  await run("UPDATE applications SET analysis_id = ? WHERE id = ?", job.analysisId, app.id);
+  await run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, farm.id);
   job.listeners.add((e) => {
-    if (e.type === "error") run("UPDATE applications SET status = 'ERROR' WHERE id = ?", app.id);
+    if (e.type === "error") void run("UPDATE applications SET status = 'ERROR' WHERE id = ?", app.id);
   });
-  logEvent("application", app.id, "RETRY", "Satellite analysis restarted.", actorId);
+  await logEvent("application", app.id, "RETRY", "Satellite analysis restarted.", actorId);
   return { jobId: job.id, finished: job.finished };
 }
 
 /* ── Repayment ─────────────────────────────────────────────────────────── */
 
-export function repay(loanId: string, amount: number, channel: string, actorId: string | null, at = businessNow()) {
-  const loan = getLoan(loanId);
+export type RepaymentChannel = "BRANCH" | "TRANSFER" | "AGENT" | "USSD" | "APP";
+
+/** Record money the bank has received for a loan, with the bank's reference. */
+export async function recordRepayment(loanId: string, amount: number, channel: RepaymentChannel, bankReference: string, actorId: string | null, at = now()) {
+  const loan = await getLoan(loanId);
   if (!["ACTIVE", "T2_RELEASED", "T2_HELD", "RESTRUCTURED", "DEFAULTED"].includes(loan.state)) throw conflict(`A loan that is ${loan.state.toLowerCase()} can't take repayments.`);
-  const { outstanding } = loanMoney(loan);
-  if (amount <= 0) throw new ApiError(422, "Enter an amount above zero.");
+  const { outstanding } = await moneyOf(loan.id);
+  if (!(amount > 0)) throw new ApiError(422, "Enter an amount above zero.");
   if (amount > outstanding) throw new ApiError(422, `That's more than the ${naira(outstanding)} owed.`);
-  const farmer = getFarmer(loan.farmer_id);
-  if (!farmer.account_no) throw new ApiError(422, "Farmer has no Ecobank account.");
-  return tx(() => {
-    core.debit(farmer.account_no!, amount, `SkyScore loan repayment (${channel})`);
-    postJournal(loan.id, repaymentEntry(loan.id, farmer.id, amount, channel), at);
-    const left = outstanding - amount;
+  const ref = bankReference.trim();
+  if (!ref) throw new ApiError(422, "Enter the bank's transaction or receipt reference.");
+  if (await one("SELECT 1 FROM repayments WHERE bank_reference = ?", ref)) throw conflict("A repayment with this bank reference is already recorded.");
+  const farmer = await getFarmer(loan.farmer_id);
+  const left = outstanding - amount;
+  await tx(async () => {
+    await run("INSERT INTO repayments(id, loan_id, amount, channel, bank_reference, recorded_by, created_at) VALUES(?,?,?,?,?,?,?)", id("rep"), loan.id, amount, channel, ref, actorId, at);
+    await postJournal(loan.id, repaymentEntry(loan.id, farmer.id, amount, channel), at);
     if (left <= 0) {
-      run("UPDATE loans SET state = ?, updated_at = ? WHERE id = ?", nextState(loan.state as LoanState, "REPAY_FULL"), at, loan.id);
-      if (at.slice(0, 10) <= loan.due_date) run("UPDATE farmers SET prior_on_time = prior_on_time + 1 WHERE id = ?", farmer.id);
-      run("UPDATE alerts SET status = 'RESOLVED' WHERE loan_id = ? AND status = 'OPEN'", loan.id);
-      sendSms(farmer.phone, `Loan fully repaid. Thank you ${farmer.first_name}! Your next SkyScore limit has gone up.`, "RECEIPT");
-      logEvent("loan", loan.id, "REPAID", `Fully repaid via ${channel}.`, actorId);
+      await run("UPDATE loans SET state = ?, updated_at = ? WHERE id = ?", nextState(loan.state as LoanState, "REPAY_FULL"), at, loan.id);
+      if (at.slice(0, 10) <= loan.due_date) await run("UPDATE farmers SET prior_on_time = prior_on_time + 1 WHERE id = ?", farmer.id);
+      await run("UPDATE alerts SET status = 'RESOLVED' WHERE loan_id = ? AND status = 'OPEN'", loan.id);
+      await sendSms(farmer.phone, `Loan fully repaid. Thank you ${farmer.first_name}! Your next SkyScore limit has gone up.`, "RECEIPT");
+      await logEvent("loan", loan.id, "REPAID", `Fully repaid: ${naira(amount)} via ${channel.toLowerCase()} (ref ${ref}).`, actorId);
     } else {
-      sendSms(farmer.phone, `Received ${naira(amount)} for your SkyScore loan. Balance ${naira(left)}.`, "RECEIPT");
-      logEvent("loan", loan.id, "REPAYMENT", `${naira(amount)} repaid via ${channel}; ${naira(left)} left.`, actorId);
+      await sendSms(farmer.phone, `Received ${naira(amount)} for your SkyScore loan. Balance ${naira(left)}.`, "RECEIPT");
+      await logEvent("loan", loan.id, "REPAYMENT", `${naira(amount)} received via ${channel.toLowerCase()} (ref ${ref}); ${naira(left)} left.`, actorId);
     }
-    return { paid: amount, outstanding: Math.max(0, left), state: left <= 0 ? "REPAID" : loan.state };
   });
+  return { paid: amount, outstanding: Math.max(0, left), state: left <= 0 ? "REPAID" : loan.state };
 }
 
 /* ── Farmers ───────────────────────────────────────────────────────────── */
 
-export function setUssdPin(farmerId: string, pin: string) {
+export async function setUssdPin(farmerId: string, pin: string) {
   if (!/^\d{4}$/.test(pin)) throw new ApiError(422, "A USSD PIN has 4 digits.");
-  run("UPDATE farmers SET ussd_pin_hash = ? WHERE id = ?", hashPin(pin), farmerId);
+  await run("UPDATE farmers SET ussd_pin_hash = ? WHERE id = ?", hashPin(pin), farmerId);
+}
+
+/** A farmer asked to be called back (USSD): it becomes an open task for the field team. */
+export async function requestCallback(farmer: FarmerRow, loanId: string | null) {
+  const farm = await one<{ id: string }>("SELECT id FROM farms WHERE farmer_id = ? ORDER BY created_at DESC LIMIT 1", farmer.id);
+  const open = await one("SELECT 1 FROM alerts WHERE type = 'CALLBACK' AND status = 'OPEN' AND (loan_id = ? OR farm_id = ?)", loanId, farm?.id ?? null);
+  if (open) return;
+  await run(
+    "INSERT INTO alerts(id, loan_id, farm_id, type, severity, title, detail, status, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+    id("alr"),
+    loanId,
+    farm?.id ?? null,
+    "CALLBACK",
+    "INFO",
+    "Farmer asked for a call",
+    `${farmer.first_name} ${farmer.last_name} (${farmer.phone}) asked to be called back from USSD.`,
+    "OPEN",
+    now(),
+  );
 }
 
 export { NO_FARMER };

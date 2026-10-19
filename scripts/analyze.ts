@@ -1,4 +1,5 @@
-// Usage: npx tsx analyze.ts <lng> <lat> [sideMetres=100] [fromYear=2018]
+// Analyse a square field around a point and print every season and the score.
+// Usage: npm run analyze -w @skyscore/scripts -- <lng> <lat> [sideMetres=100] [fromYear=2018]
 import { buildBundle } from "@skyscore/satellite";
 import { AS_OF, http, square, summarise } from "./lib.ts";
 

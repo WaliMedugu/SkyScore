@@ -1,6 +1,7 @@
-// Row → JSON shapes shared by the web console and the Flutter app.
+// Row → JSON shapes shared by the web console and the field app. Lists load their related rows in a fixed
+// number of queries (never one query per row), so pages stay fast however long the list is.
 import { accounts, balanceOf, type CropKey, type JournalEntry, type MonitorResult, type Offer, type Polygon } from "@skyscore/engine";
-import { all, json, one } from "./db.ts";
+import { all, json } from "./db.ts";
 import { getPolicy } from "./policy.ts";
 
 export interface FarmerRow {
@@ -10,23 +11,29 @@ export interface FarmerRow {
   phone: string;
   gender: string | null;
   birth_year: number | null;
-  bvn: string | null;
-  bvn_verified: number;
-  nin: string | null;
+  bvn_hash: string | null;
+  bvn_last4: string | null;
+  bvn_verified: boolean;
+  bvn_checked_at: string | null;
+  bvn_provider: string | null;
+  nin_last4: string | null;
   hub: string | null;
-  trained: number;
+  trained: boolean;
   cooperative: string | null;
   language: string;
   account_no: string | null;
   consent_at: string | null;
   prior_on_time: number;
+  ussd_pin_hash: string | null;
+  sms_ok: boolean;
+  created_by: string | null;
   created_at: string;
 }
 export interface FarmRow {
   id: string;
-  farmer_id: string | null;
+  farmer_id: string;
   name: string;
-  polygon: string;
+  polygon: Polygon;
   polygon_key: string;
   area_ha: number;
   lng: number;
@@ -37,7 +44,7 @@ export interface FarmRow {
   place: string | null;
   state: string | null;
   map_method: string | null;
-  snapshot_key: string | null;
+  mapped_by: string | null;
   analysis_id: string | null;
   created_at: string;
 }
@@ -51,9 +58,9 @@ export interface ApplicationRow {
   score: number | null;
   band: string | null;
   decision: string | null;
-  ghost: number | null;
-  offer: string | null;
-  assessment: string | null;
+  ghost: boolean | null;
+  offer: Offer | null;
+  assessment: Record<string, unknown> | null;
   officer_id: string | null;
   officer_note: string | null;
   decided_at: string | null;
@@ -78,18 +85,25 @@ export interface LoanRow {
   season_year: number;
   planting_date: string;
   due_date: string;
+  payment_ref: string;
   health: string;
-  monitor: string | null;
-  replay_date: string | null;
+  monitor: MonitorResult | null;
+  monitored_at: string | null;
   created_at: string;
   updated_at: string;
+}
+export interface VoucherItem {
+  name: string;
+  unit: string;
+  qty: number;
+  amount: number;
 }
 export interface VoucherRow {
   code: string;
   loan_id: string;
   tranche: number;
   amount: number;
-  items: string;
+  items: VoucherItem[];
   status: string;
   dealer_id: string | null;
   issued_at: string | null;
@@ -97,8 +111,42 @@ export interface VoucherRow {
   redeemed_at: string | null;
   settled_at: string | null;
 }
+export interface DealerRow {
+  id: string;
+  name: string;
+  owner: string | null;
+  phone: string | null;
+  address: string | null;
+  state: string | null;
+  lng: number | null;
+  lat: number | null;
+  bank_name: string | null;
+  account_no: string | null;
+  account_name: string | null;
+  active: boolean;
+  created_at: string;
+}
+
+/** `WHERE col IN (…)` for a list of ids, passed as one JSON parameter. */
+const inList = (col: string) => `${col} IN (SELECT jsonb_array_elements_text(?::jsonb))`;
+const uniq = (xs: (string | null | undefined)[]) => [...new Set(xs.filter((x): x is string => !!x))];
+const byKey = <T, K extends keyof T>(rows: T[], key: K) => new Map(rows.map((r) => [r[key] as unknown as string, r]));
+function groupBy<T, K extends keyof T>(rows: T[], key: K) {
+  const m = new Map<string, T[]>();
+  for (const r of rows) {
+    const k = r[key] as unknown as string;
+    m.set(k, [...(m.get(k) ?? []), r]);
+  }
+  return m;
+}
+
+async function fetchIn<T>(table: string, col: string, ids: string[], order = ""): Promise<T[]> {
+  if (!ids.length) return [];
+  return all<T>(`SELECT * FROM ${table} WHERE ${inList(col)} ${order}`, JSON.stringify(ids));
+}
 
 const age = (by: number | null) => (by ? new Date().getUTCFullYear() - by : null);
+export const maskPhone = (p: string) => `${p.slice(0, 4)}•••${p.slice(-3)}`;
 
 export function farmerDto(r: FarmerRow) {
   return {
@@ -110,8 +158,9 @@ export function farmerDto(r: FarmerRow) {
     gender: r.gender,
     birthYear: r.birth_year,
     age: age(r.birth_year),
-    bvnMasked: r.bvn ? `•••••••${r.bvn.slice(-4)}` : null,
+    bvnMasked: r.bvn_last4 ? `•••••••${r.bvn_last4}` : null,
     bvnVerified: !!r.bvn_verified,
+    bvnCheckedAt: r.bvn_checked_at,
     hub: r.hub,
     trained: !!r.trained,
     cooperative: r.cooperative,
@@ -119,6 +168,8 @@ export function farmerDto(r: FarmerRow) {
     accountNo: r.account_no,
     priorOnTimeLoans: r.prior_on_time,
     consentAt: r.consent_at,
+    ussdPinSet: !!r.ussd_pin_hash,
+    smsOk: !!r.sms_ok,
     createdAt: r.created_at,
   };
 }
@@ -130,11 +181,87 @@ export const farmerProfile = (r: FarmerRow) => ({
   priorOnTimeLoans: r.prior_on_time,
 });
 
-export function farmDto(r: FarmRow) {
+export function journalEntries(rows: { id: number; kind: JournalEntry["kind"]; memo: string; postings: unknown; created_at: string }[]) {
+  return rows.map((r) => ({ id: r.id, kind: r.kind, memo: r.memo, postings: json<JournalEntry["postings"]>(r.postings) ?? [], createdAt: r.created_at }));
+}
+
+/** What a loan's ledger says: still owed, repaid, paid by insurance, and inputs delivered. */
+export function loanMoney(loanId: string, j: JournalEntry[]) {
+  const loanAcc = accounts.loan(loanId);
+  const outstanding = balanceOf(loanAcc, j);
+  const creditTo = (kinds: JournalEntry["kind"][]) =>
+    j.filter((e) => kinds.includes(e.kind)).reduce((s, e) => s + e.postings.filter((p) => p.account === loanAcc).reduce((a, p) => a + p.credit, 0), 0);
+  const disbursed = j
+    .filter((e) => e.kind === "VOUCHER_REDEEMED")
+    .reduce((s, e) => s + e.postings.filter((p) => p.account === loanAcc).reduce((a, p) => a + p.debit, 0), 0);
+  return { outstanding, repaid: creditTo(["REPAYMENT"]), insurancePaid: creditTo(["INSURANCE_CLAIM"]), disbursed };
+}
+
+export async function journalFor(loanId: string) {
+  return journalEntries(await all("SELECT * FROM journal WHERE loan_id = ? ORDER BY id", loanId));
+}
+export async function moneyOf(loanId: string) {
+  return loanMoney(loanId, await journalFor(loanId));
+}
+
+/* ── Related rows for a batch of DTOs ───────────────────────────────────── */
+
+interface Related {
+  farmers: Map<string, FarmerRow>;
+  farms: Map<string, FarmRow>;
+  latestApp: Map<string, ApplicationRow>;
+  latestLoan: Map<string, LoanRow>;
+  loanOfApp: Map<string, string>;
+  vouchers: Map<string, VoucherRow[]>;
+  journals: Map<string, ReturnType<typeof journalEntries>>;
+  dealers: Map<string, DealerRow>;
+  analyses: Map<string, { id: string; status: string; source: string }>;
+  loans: Map<string, LoanRow>;
+}
+
+async function related(o: { farmerIds?: string[]; farmIds?: string[]; loanIds?: string[]; appIds?: string[]; dealerIds?: string[]; analysisIds?: string[] }): Promise<Related> {
+  const farmIds = uniq(o.farmIds ?? []);
+  const loanIds = uniq(o.loanIds ?? []);
+  const [farms, latestApps, latestLoans, loansOfApps, vouchers, journal, analyses, loans] = await Promise.all([
+    fetchIn<FarmRow>("farms", "id", farmIds),
+    farmIds.length
+      ? all<ApplicationRow>(`SELECT DISTINCT ON (farm_id) * FROM applications WHERE ${inList("farm_id")} ORDER BY farm_id, created_at DESC`, JSON.stringify(farmIds))
+      : Promise.resolve([] as ApplicationRow[]),
+    farmIds.length
+      ? all<LoanRow>(`SELECT DISTINCT ON (farm_id) * FROM loans WHERE ${inList("farm_id")} ORDER BY farm_id, created_at DESC`, JSON.stringify(farmIds))
+      : Promise.resolve([] as LoanRow[]),
+    o.appIds?.length ? all<{ id: string; application_id: string }>(`SELECT id, application_id FROM loans WHERE ${inList("application_id")}`, JSON.stringify(uniq(o.appIds))) : Promise.resolve([]),
+    fetchIn<VoucherRow>("vouchers", "loan_id", loanIds, "ORDER BY tranche"),
+    fetchIn<{ id: number; loan_id: string; kind: JournalEntry["kind"]; memo: string; postings: unknown; created_at: string }>("journal", "loan_id", loanIds, "ORDER BY id"),
+    o.analysisIds?.length ? all<{ id: string; status: string; source: string }>(`SELECT id, status, source FROM analyses WHERE ${inList("id")}`, JSON.stringify(uniq(o.analysisIds))) : Promise.resolve([]),
+    fetchIn<LoanRow>("loans", "id", loanIds),
+  ]);
+  const farmerIds = uniq([...(o.farmerIds ?? []), ...farms.map((f) => f.farmer_id)]);
+  const dealerIds = uniq([...(o.dealerIds ?? []), ...vouchers.map((v) => v.dealer_id)]);
+  const [farmers, dealers] = await Promise.all([fetchIn<FarmerRow>("farmers", "id", farmerIds), fetchIn<DealerRow>("dealers", "id", dealerIds)]);
+  const journals = new Map<string, ReturnType<typeof journalEntries>>();
+  for (const [loanId, rows] of groupBy(journal, "loan_id")) journals.set(loanId, journalEntries(rows));
+  return {
+    farmers: byKey(farmers, "id"),
+    farms: byKey(farms, "id"),
+    latestApp: byKey(latestApps, "farm_id"),
+    latestLoan: byKey(latestLoans, "farm_id"),
+    loanOfApp: new Map(loansOfApps.map((l) => [l.application_id, l.id])),
+    vouchers: groupBy(vouchers, "loan_id"),
+    journals,
+    dealers: byKey(dealers, "id"),
+    analyses: byKey(analyses, "id"),
+    loans: byKey(loans, "id"),
+  };
+}
+
+/* ── Farms ─────────────────────────────────────────────────────────────── */
+
+function farmShape(r: FarmRow, rel: Related) {
   const policy = getPolicy();
-  const farmer = r.farmer_id ? one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", r.farmer_id) : undefined;
-  const app = one<ApplicationRow>("SELECT * FROM applications WHERE farm_id = ? ORDER BY created_at DESC LIMIT 1", r.id);
-  const loan = one<LoanRow>("SELECT * FROM loans WHERE farm_id = ? ORDER BY created_at DESC LIMIT 1", r.id);
+  const farmer = rel.farmers.get(r.farmer_id);
+  const app = rel.latestApp.get(r.id);
+  const loan = rel.latestLoan.get(r.id);
   return {
     id: r.id,
     name: r.name,
@@ -150,8 +277,7 @@ export function farmDto(r: FarmRow) {
     state: r.state,
     tenure: r.tenure,
     mapMethod: r.map_method,
-    polygon: JSON.parse(r.polygon) as Polygon,
-    snapshotKey: r.snapshot_key,
+    polygon: json<Polygon>(r.polygon)!,
     analysisId: r.analysis_id,
     createdAt: r.created_at,
     application: app
@@ -161,16 +287,24 @@ export function farmDto(r: FarmRow) {
   };
 }
 
-export function voucherDto(v: VoucherRow) {
-  const dealer = v.dealer_id ? one<{ name: string }>("SELECT name FROM dealers WHERE id = ?", v.dealer_id) : undefined;
-  const loan = one<LoanRow>("SELECT * FROM loans WHERE id = ?", v.loan_id);
-  const farmer = loan ? one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", loan.farmer_id) : undefined;
+export async function farmDtos(rows: FarmRow[]) {
+  const rel = await related({ farmIds: rows.map((r) => r.id), farmerIds: rows.map((r) => r.farmer_id) });
+  return rows.map((r) => farmShape(r, rel));
+}
+export const farmDto = async (r: FarmRow) => (await farmDtos([r]))[0];
+
+/* ── Vouchers ──────────────────────────────────────────────────────────── */
+
+function voucherShape(v: VoucherRow, rel: Related) {
+  const dealer = v.dealer_id ? rel.dealers.get(v.dealer_id) : undefined;
+  const loan = rel.loans.get(v.loan_id);
+  const farmer = loan ? rel.farmers.get(loan.farmer_id) : undefined;
   return {
     code: v.code,
     loanId: v.loan_id,
     tranche: v.tranche,
     amount: v.amount,
-    items: JSON.parse(v.items) as { name: string; unit: string; qty: number; amount: number }[],
+    items: json<VoucherItem[]>(v.items) ?? [],
     status: v.status,
     dealerId: v.dealer_id,
     dealerName: dealer?.name ?? null,
@@ -179,36 +313,28 @@ export function voucherDto(v: VoucherRow) {
     redeemedAt: v.redeemed_at,
     settledAt: v.settled_at,
     farmerName: farmer ? `${farmer.first_name} ${farmer.last_name}` : null,
-    farmerPhoneMasked: farmer ? `${farmer.phone.slice(0, 4)}•••${farmer.phone.slice(-3)}` : null,
+    farmerPhoneMasked: farmer ? maskPhone(farmer.phone) : null,
     crop: loan?.crop ?? null,
   };
 }
 
-export function journalFor(loanId: string): (JournalEntry & { id: number; createdAt: string })[] {
-  return all<{ id: number; kind: JournalEntry["kind"]; memo: string; postings: string; created_at: string }>(
-    "SELECT * FROM journal WHERE loan_id = ? ORDER BY id",
-    loanId,
-  ).map((r) => ({ id: r.id, kind: r.kind, memo: r.memo, postings: JSON.parse(r.postings), createdAt: r.created_at }));
+export async function voucherDtos(rows: VoucherRow[]) {
+  const loanIds = uniq(rows.map((v) => v.loan_id));
+  const loans = await fetchIn<LoanRow>("loans", "id", loanIds);
+  const rel = await related({ dealerIds: rows.map((v) => v.dealer_id ?? ""), farmerIds: loans.map((l) => l.farmer_id) });
+  rel.loans = byKey(loans, "id");
+  return rows.map((v) => voucherShape(v, rel));
 }
+export const voucherDto = async (v: VoucherRow) => (await voucherDtos([v]))[0];
 
-export function loanMoney(l: LoanRow) {
-  const j = journalFor(l.id);
-  const loanAcc = accounts.loan(l.id);
-  const outstanding = balanceOf(loanAcc, j);
-  const creditTo = (kinds: JournalEntry["kind"][]) =>
-    j.filter((e) => kinds.includes(e.kind)).reduce((s, e) => s + e.postings.filter((p) => p.account === loanAcc).reduce((a, p) => a + p.credit, 0), 0);
-  const disbursed = j
-    .filter((e) => e.kind === "VOUCHER_REDEEMED")
-    .reduce((s, e) => s + e.postings.filter((p) => p.account === loanAcc).reduce((a, p) => a + p.debit, 0), 0);
-  return { outstanding, repaid: creditTo(["REPAYMENT"]), insurancePaid: creditTo(["INSURANCE_CLAIM"]), disbursed };
-}
+/* ── Loans ─────────────────────────────────────────────────────────────── */
 
-export function loanDto(l: LoanRow, detail = false) {
-  const farm = one<FarmRow>("SELECT * FROM farms WHERE id = ?", l.farm_id);
-  const farmer = one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", l.farmer_id);
-  const vouchers = all<VoucherRow>("SELECT * FROM vouchers WHERE loan_id = ? ORDER BY tranche", l.id).map(voucherDto);
-  const money = loanMoney(l);
-  const base = {
+function loanShape(l: LoanRow, rel: Related) {
+  const farm = rel.farms.get(l.farm_id);
+  const farmer = rel.farmers.get(l.farmer_id);
+  const journal = rel.journals.get(l.id) ?? [];
+  const vouchers = (rel.vouchers.get(l.id) ?? []).map((v) => voucherShape(v, rel));
+  return {
     id: l.id,
     applicationId: l.application_id,
     state: l.state,
@@ -220,34 +346,51 @@ export function loanDto(l: LoanRow, detail = false) {
     total: l.total,
     tranche1: l.tranche1,
     tranche2: l.tranche2,
-    ...money,
+    ...loanMoney(l.id, journal),
     seasonYear: l.season_year,
     plantingDate: l.planting_date,
     dueDate: l.due_date,
+    paymentRef: l.payment_ref,
     health: l.health,
     monitor: json<MonitorResult>(l.monitor),
-    replayDate: l.replay_date,
+    monitoredAt: l.monitored_at,
     createdAt: l.created_at,
     updatedAt: l.updated_at,
-    farm: farm ? farmDto(farm) : null,
+    farm: farm ? farmShape(farm, rel) : null,
     farmer: farmer ? farmerDto(farmer) : null,
     vouchers,
   };
-  if (!detail) return base;
-  return {
-    ...base,
-    journal: journalFor(l.id),
-    alerts: all("SELECT * FROM alerts WHERE loan_id = ? ORDER BY created_at DESC", l.id),
-    events: all("SELECT * FROM events WHERE (entity = 'loan' AND entity_id = ?) OR (entity = 'application' AND entity_id = ?) ORDER BY id DESC LIMIT 60", l.id, l.application_id),
-  };
 }
 
-export function applicationDto(a: ApplicationRow, detail = false) {
-  const farm = one<FarmRow>("SELECT * FROM farms WHERE id = ?", a.farm_id);
-  const farmer = one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", a.farmer_id);
-  const loan = one<{ id: string }>("SELECT id FROM loans WHERE application_id = ?", a.id);
-  const analysis = a.analysis_id ? one<{ status: string; source: string }>("SELECT status, source FROM analyses WHERE id = ?", a.analysis_id) : undefined;
-  const base = {
+export async function loanDtos(rows: LoanRow[]) {
+  const rel = await related({ farmIds: rows.map((l) => l.farm_id), farmerIds: rows.map((l) => l.farmer_id), loanIds: rows.map((l) => l.id) });
+  for (const l of rows) rel.loans.set(l.id, l);
+  return rows.map((l) => loanShape(l, rel));
+}
+
+/** One loan with its ledger, alerts, history and settlement records. */
+export async function loanDetail(l: LoanRow) {
+  const [base] = await loanDtos([l]);
+  const [alerts, events, repayments, payouts] = await Promise.all([
+    all("SELECT * FROM alerts WHERE loan_id = ? ORDER BY created_at DESC", l.id),
+    all(
+      "SELECT e.*, p.full_name AS actor_name FROM events e LEFT JOIN profiles p ON p.id = e.actor WHERE (e.entity = 'loan' AND e.entity_id = ?) OR (e.entity = 'application' AND e.entity_id = ?) ORDER BY e.id DESC LIMIT 60",
+      l.id,
+      l.application_id,
+    ),
+    all("SELECT r.*, p.full_name AS recorded_by_name FROM repayments r LEFT JOIN profiles p ON p.id = r.recorded_by WHERE r.loan_id = ? ORDER BY r.created_at", l.id),
+    all("SELECT * FROM payouts WHERE loan_id = ? ORDER BY created_at", l.id),
+  ]);
+  return { ...base, journal: await journalFor(l.id), alerts, events, repayments, payouts };
+}
+
+/* ── Applications ──────────────────────────────────────────────────────── */
+
+function applicationShape(a: ApplicationRow, rel: Related) {
+  const farm = rel.farms.get(a.farm_id);
+  const farmer = rel.farmers.get(a.farmer_id);
+  const analysis = a.analysis_id ? rel.analyses.get(a.analysis_id) : undefined;
+  return {
     id: a.id,
     status: a.status,
     seasonYear: a.season_year,
@@ -263,14 +406,62 @@ export function applicationDto(a: ApplicationRow, detail = false) {
     analysisId: a.analysis_id,
     analysisStatus: analysis?.status ?? null,
     analysisSource: analysis?.source ?? null,
-    loanId: loan?.id ?? null,
-    farm: farm ? farmDto(farm) : null,
+    loanId: rel.loanOfApp.get(a.id) ?? null,
+    farm: farm ? farmShape(farm, rel) : null,
     farmer: farmer ? farmerDto(farmer) : null,
   };
-  if (!detail) return base;
-  return {
-    ...base,
-    assessment: json(a.assessment),
-    events: all("SELECT * FROM events WHERE entity = 'application' AND entity_id = ? ORDER BY id DESC", a.id),
-  };
 }
+
+export async function applicationDtos(rows: ApplicationRow[]) {
+  const rel = await related({
+    farmIds: rows.map((a) => a.farm_id),
+    farmerIds: rows.map((a) => a.farmer_id),
+    appIds: rows.map((a) => a.id),
+    analysisIds: rows.map((a) => a.analysis_id ?? ""),
+  });
+  return rows.map((a) => applicationShape(a, rel));
+}
+
+export async function applicationDetail(a: ApplicationRow) {
+  const [base] = await applicationDtos([a]);
+  const events = await all(
+    "SELECT e.*, p.full_name AS actor_name FROM events e LEFT JOIN profiles p ON p.id = e.actor WHERE e.entity = 'application' AND e.entity_id = ? ORDER BY e.id DESC",
+    a.id,
+  );
+  return { ...base, assessment: json(a.assessment), events };
+}
+
+/* ── Dealers ───────────────────────────────────────────────────────────── */
+
+export async function dealerDtos(rows: DealerRow[]) {
+  const ids = rows.map((d) => d.id);
+  const stats = ids.length
+    ? await all<{ dealer_id: string; n: number; total: number; pending: number }>(
+        `SELECT v.dealer_id, COUNT(*)::int n, COALESCE(SUM(v.amount),0)::bigint total,
+           COALESCE(SUM(CASE WHEN p.status = 'PENDING' THEN p.amount ELSE 0 END),0)::bigint pending
+         FROM vouchers v LEFT JOIN payouts p ON p.voucher_code = v.code
+         WHERE v.status = 'REDEEMED' AND ${inList("v.dealer_id")} GROUP BY v.dealer_id`,
+        JSON.stringify(ids),
+      )
+    : [];
+  const s = byKey(stats, "dealer_id");
+  return rows.map((d) => ({
+    id: d.id,
+    name: d.name,
+    owner: d.owner,
+    phone: d.phone,
+    address: d.address,
+    state: d.state,
+    lng: d.lng,
+    lat: d.lat,
+    bankName: d.bank_name,
+    accountNo: d.account_no,
+    accountNoMasked: d.account_no ? `••••••${d.account_no.slice(-4)}` : null,
+    accountName: d.account_name,
+    active: d.active,
+    vouchersRedeemed: s.get(d.id)?.n ?? 0,
+    valueRedeemed: s.get(d.id)?.total ?? 0,
+    payoutsPending: s.get(d.id)?.pending ?? 0,
+  }));
+}
+export const dealerDto = async (d: DealerRow) => (await dealerDtos([d]))[0];

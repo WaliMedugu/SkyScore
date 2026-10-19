@@ -3,7 +3,7 @@
     "short_name": "SkyScore",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#023448",
+    "background_color": "#F2F4F5",
     "theme_color": "#023448",
     "description": "SkyScore field app for agents and agro-dealers",
     "orientation": "portrait-primary",

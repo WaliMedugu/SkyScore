@@ -11,6 +11,7 @@ import { Landing } from "./pages/Landing";
 
 const Explore = lazy(() => import("./pages/Explore").then((m) => ({ default: m.Explore })));
 const Login = lazy(() => import("./pages/Login").then((m) => ({ default: m.Login })));
+const PasswordPage = lazy(() => import("./pages/Login").then((m) => ({ default: m.PasswordPage })));
 const ConsoleLayout = lazy(() => import("./pages/console/Layout").then((m) => ({ default: m.ConsoleLayout })));
 const Overview = lazy(() => import("./pages/console/Overview").then((m) => ({ default: m.Overview })));
 const Applications = lazy(() => import("./pages/console/Applications").then((m) => ({ default: m.Applications })));
@@ -22,7 +23,8 @@ const FarmerDetail = lazy(() => import("./pages/console/FarmerDetail").then((m) 
 const NewFarmer = lazy(() => import("./pages/console/NewFarmer").then((m) => ({ default: m.NewFarmer })));
 const Alerts = lazy(() => import("./pages/console/Alerts").then((m) => ({ default: m.Alerts })));
 const Dealers = lazy(() => import("./pages/console/Dealers").then((m) => ({ default: m.Dealers })));
-const Ussd = lazy(() => import("./pages/console/Ussd").then((m) => ({ default: m.Ussd })));
+const Settlement = lazy(() => import("./pages/console/Settlement").then((m) => ({ default: m.Settlement })));
+const Staff = lazy(() => import("./pages/console/Staff").then((m) => ({ default: m.Staff })));
 const Messages = lazy(() => import("./pages/console/Messages").then((m) => ({ default: m.Messages })));
 const PolicyPage = lazy(() => import("./pages/console/Policy").then((m) => ({ default: m.PolicyPage })));
 const Activity = lazy(() => import("./pages/console/Activity").then((m) => ({ default: m.Activity })));
@@ -44,6 +46,7 @@ createRoot(document.getElementById("root")!).render(
                 <Route path="/" element={<Landing />} />
                 <Route path="/explore" element={<Explore />} />
                 <Route path="/login" element={<Login />} />
+                <Route path="/account/password" element={<PasswordPage />} />
                 <Route path="/dealer" element={<DealerPortal />} />
                 <Route path="/console" element={<ConsoleLayout />}>
                   <Route index element={<Overview />} />
@@ -56,7 +59,8 @@ createRoot(document.getElementById("root")!).render(
                   <Route path="farmers/:id" element={<FarmerDetail />} />
                   <Route path="alerts" element={<Alerts />} />
                   <Route path="dealers" element={<Dealers />} />
-                  <Route path="ussd" element={<Ussd />} />
+                  <Route path="settlement" element={<Settlement />} />
+                  <Route path="staff" element={<Staff />} />
                   <Route path="messages" element={<Messages />} />
                   <Route path="policy" element={<PolicyPage />} />
                   <Route path="activity" element={<Activity />} />

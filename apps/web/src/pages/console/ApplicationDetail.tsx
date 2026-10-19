@@ -69,6 +69,8 @@ export function ApplicationDetail() {
   const [note, setNote] = useState("");
   const [otp, setOtp] = useState("");
   const [sentTo, setSentTo] = useState<string | null>(null);
+  const [paper, setPaper] = useState(false);
+  const [formRef, setFormRef] = useState("");
   const [busy, setBusy] = useState(false);
 
   if (!a) return <Loading />;
@@ -110,13 +112,18 @@ export function ApplicationDetail() {
             disabled={busy}
             onClick={() =>
               act(async () => {
-                const r = await post<{ to: string; sandboxOtp?: string }>(`/applications/${a.id}/otp`);
+                const r = await post<{ to: string }>(`/applications/${a.id}/otp`);
                 setSentTo(r.to);
-                toast(r.sandboxOtp ? `Code sent to ${r.to}. Sandbox code: ${r.sandboxOtp}` : `Code sent to ${r.to}.`);
+                toast(`Code sent to ${r.to}.`);
               })
             }
           >
             Text the farmer a consent code <span className="arrow">→</span>
+          </button>
+        )}
+        {a.status === "APPROVED" && officer && (
+          <button className="btn ghost" disabled={busy} onClick={() => setPaper(true)}>
+            Record signed consent form
           </button>
         )}
         {officer && ["REVIEW", "APPROVED", "DECLINED", "ERROR"].includes(a.status) && (
@@ -252,7 +259,7 @@ export function ApplicationDetail() {
             <div className="pad-lg stack gap-16">
               <div className="row between wrap gap-12">
                 <span className="label sq">The field's farming record · {an.photosFound} photos on record, {an.clearPhotos} clear</span>
-                <span className="label faint">{an.source === "snapshot" ? "Saved real-satellite snapshot" : `Read live ${ago(an.asOf)}`}</span>
+                <span className="label faint">Sentinel-1 and Sentinel-2 · judged {ago(an.asOf)}</span>
               </div>
               <SeasonChips seasons={a.assessment?.seasons ?? an.seasons} />
               <HistoryChart optical={an.series.optical} seasons={a.assessment?.seasons ?? an.seasons} radar={an.series.radar} height={240} />
@@ -264,7 +271,7 @@ export function ApplicationDetail() {
             </div>
             <div className="pad-lg stack gap-12">
               <span className="label sq">Time-lapse</span>
-              <Timelapse frames={an.frames} snap={an.snapshotKey} columns={5} />
+              <Timelapse frames={an.frames} columns={5} />
             </div>
           </section>
         </>
@@ -299,6 +306,28 @@ export function ApplicationDetail() {
             <textarea className="input" rows={4} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note for the file" required />
             <button className={`btn ${decide === "approve" ? "lime" : "danger"}`} disabled={busy || !note.trim()}>
               {decide === "approve" ? "Approve" : "Decline"} <span className="arrow">→</span>
+            </button>
+          </form>
+        </Modal>
+      )}
+
+      {paper && (
+        <Modal title="Signed consent form" onClose={() => setPaper(false)}>
+          <form
+            className="stack gap-16"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act(async () => {
+                const loan = await post<Loan>(`/applications/${a.id}/accept-in-person`, { formRef });
+                toast(`Loan created. Voucher ${loan.vouchers[0]?.code} sent to the farmer.`);
+                nav(`/console/loans/${loan.id}`);
+              });
+            }}
+          >
+            <p className="muted">Use this when the farmer signed the loan consent form in person at a branch or hub. Enter the form's reference number; it is kept with the loan's history.</p>
+            <input className="input" value={formRef} onChange={(e) => setFormRef(e.target.value)} placeholder="Form reference, e.g. CF-2026-0042" required minLength={3} aria-label="Form reference" />
+            <button className="btn lime" disabled={busy || formRef.trim().length < 3}>
+              Accept the offer <span className="arrow">→</span>
             </button>
           </form>
         </Modal>

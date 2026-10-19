@@ -1,7 +1,8 @@
-// Agro-dealer counter: scan or type a voucher, hand over the inputs, get paid instantly.
+// Agro-dealer counter: scan or type a voucher, hand over the inputs, and the bank is instructed to pay the dealer.
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "react-router";
+import { Loading } from "../components/chrome";
 import { api, errorText, post } from "../lib/api";
 import { date, naira } from "../lib/format";
 import { useSession } from "../lib/session";
@@ -72,12 +73,12 @@ function Scanner({ onCode, onClose }: { onCode: (c: string) => void; onClose: ()
 }
 
 export function DealerPortal() {
-  const { user, signOut } = useSession();
+  const { user, loading, signOut } = useSession();
   const qc = useQueryClient();
   const toast = useToast();
   const [code, setCode] = useState("SKY-");
   const [voucher, setVoucher] = useState<Voucher | null>(null);
-  const [paid, setPaid] = useState<{ amount: number; settledTo: string } | null>(null);
+  const [paid, setPaid] = useState<{ amount: number; payout: { id: string; status: string } } | null>(null);
   const [scan, setScan] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dealerId, setDealerId] = useState("");
@@ -86,7 +87,9 @@ export function DealerPortal() {
   const { data: dealers = [] } = useQuery({ queryKey: ["dealers"], queryFn: () => api<Dealer[]>("/dealers"), enabled: !!user && !isDealer });
   const { data: recent = [] } = useQuery({ queryKey: ["vouchers", "REDEEMED"], queryFn: () => api<Voucher[]>("/vouchers?status=REDEEMED"), enabled: !!user, refetchInterval: 15_000 });
 
+  if (loading) return <Loading />;
   if (!user) return <Navigate to="/login" replace state={{ from: "/dealer" }} />;
+  if (user.mustChangePassword) return <Navigate to="/account/password" replace />;
   if (user.role === "agent") return <Navigate to="/console" replace />;
   const shop = me?.dealer;
 
@@ -107,7 +110,7 @@ export function DealerPortal() {
     if (!voucher) return;
     setBusy(true);
     try {
-      const r = await post<{ amount: number; settledTo: string; voucher: Voucher }>(`/vouchers/${voucher.code}/redeem`, isDealer ? {} : { dealerId });
+      const r = await post<{ amount: number; payout: { id: string; status: string }; voucher: Voucher }>(`/vouchers/${voucher.code}/redeem`, isDealer ? {} : { dealerId });
       setPaid(r);
       setVoucher(r.voucher);
       await qc.invalidateQueries();
@@ -131,7 +134,7 @@ export function DealerPortal() {
           <span className="label">{shop?.name ?? user.name}</span>
           <ThemeToggle />
         </nav>
-        <button className="cta" style={{ border: 0, cursor: "pointer" }} onClick={signOut}>
+        <button className="cta" style={{ border: 0, cursor: "pointer" }} onClick={() => void signOut()}>
           Sign out <span aria-hidden>→</span>
         </button>
       </header>
@@ -213,8 +216,8 @@ export function DealerPortal() {
                 </table>
                 {paid ? (
                   <div className="stack gap-8">
-                    <span className="d-md num">{naira(paid.amount)} paid</span>
-                    <span className="label">Settled to account {paid.settledTo}. The farmer has an SMS receipt.</span>
+                    <span className="d-md num">{naira(paid.amount)} to be paid</span>
+                    <span className="label">Payment instruction {paid.payout.id} sent to the bank. The farmer has an SMS receipt.</span>
                     <button
                       className="btn"
                       onClick={() => {
@@ -228,7 +231,7 @@ export function DealerPortal() {
                   </div>
                 ) : voucher.status === "ISSUED" ? (
                   <button className="btn lime" disabled={busy || (!isDealer && !dealerId)} onClick={redeem}>
-                    Inputs handed over: pay me {naira(voucher.amount)} <span className="arrow">→</span>
+                    Inputs handed over: claim {naira(voucher.amount)} <span className="arrow">→</span>
                   </button>
                 ) : (
                   <p className="muted">
@@ -242,8 +245,8 @@ export function DealerPortal() {
 
         <aside className="stack">
           <div className="kpi block" style={{ minHeight: 150 }}>
-            <span className="v num">{naira(shop?.balance ?? 0)}</span>
-            <span className="label k">{shop ? `Account ${shop.accountNo}` : "Shop balance"}</span>
+            <span className="v num">{naira(shop?.payoutsPending ?? 0)}</span>
+            <span className="label k">{shop?.accountNoMasked ? `Awaiting payment to ${shop.bankName ?? "your bank"} ${shop.accountNoMasked}` : "Awaiting payment from the bank"}</span>
           </div>
           <div className="kpi accent" style={{ minHeight: 130 }}>
             <span className="v num">{shop?.vouchersRedeemed ?? recent.length}</span>

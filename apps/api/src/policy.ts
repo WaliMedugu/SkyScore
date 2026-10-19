@@ -1,12 +1,18 @@
 import { DEFAULT_POLICY, mergePolicy, type Policy } from "@skyscore/engine";
-import { kvGet, kvSet } from "./db.ts";
+import { getSetting, logEvent, now, run, saveSetting, tx } from "./db.ts";
 import { ApiError } from "./util.ts";
 
-let cached: Policy | null = null;
+let cached: Policy = DEFAULT_POLICY;
+let loadedAt = 0;
 
-/** The live credit policy: engine defaults plus any changes an officer saved. */
-export function getPolicy(): Policy {
-  if (!cached) cached = mergePolicy(DEFAULT_POLICY, kvGet("policy") ?? {});
+/** The live credit policy (kept in memory; `refreshPolicy` reloads it from the database). */
+export const getPolicy = (): Policy => cached;
+
+/** Reload the saved policy at most once a minute, so every instance picks up an officer's change. */
+export async function refreshPolicy(force = false): Promise<Policy> {
+  if (!force && Date.now() - loadedAt < 60_000) return cached;
+  cached = mergePolicy(DEFAULT_POLICY, (await getSetting<Partial<Policy>>("policy")) ?? {});
+  loadedAt = Date.now();
   return cached;
 }
 
@@ -44,8 +50,20 @@ export function validatePolicy(p: Policy): string[] {
   return problems;
 }
 
-export function savePolicyPatch(patch: unknown): Policy {
-  const merged = mergePolicy(getPolicy(), patch);
+async function store(policy: Policy, actorId: string, note: string) {
+  await tx(async () => {
+    await saveSetting("policy", policy, actorId);
+    await run("INSERT INTO policy_versions(version, policy, note, changed_by, created_at) VALUES(?,?,?,?,?)", policy.version, JSON.stringify(policy), note, actorId, now());
+    await logEvent("system", "policy", note === "reset" ? "POLICY_RESET" : "POLICY_CHANGED", `Credit policy v${policy.version} saved (${note}).`, actorId);
+  });
+  cached = policy;
+  loadedAt = Date.now();
+  return policy;
+}
+
+export async function savePolicyPatch(patch: Record<string, unknown>, actorId: string): Promise<Policy> {
+  const current = await refreshPolicy(true);
+  const merged = mergePolicy(current, patch);
   let problems: string[];
   try {
     problems = validatePolicy(merged);
@@ -53,14 +71,12 @@ export function savePolicyPatch(patch: unknown): Policy {
     problems = ["The policy no longer has the expected structure."];
   }
   if (problems.length) throw new ApiError(422, "The policy change was not saved.", problems.map((message) => ({ field: "policy", message })));
-  merged.version = (getPolicy().version ?? 1) + 1;
-  kvSet("policy", merged);
-  cached = merged;
-  return merged;
+  merged.version = (current.version ?? 1) + 1;
+  return store(merged, actorId, `${Object.keys(patch).join(", ")} changed`);
 }
 
-export function resetPolicy(): Policy {
-  kvSet("policy", {});
-  cached = DEFAULT_POLICY;
-  return cached;
+/** Back to the calibrated defaults, as a new version (history is kept). */
+export async function resetPolicy(actorId: string): Promise<Policy> {
+  const current = await refreshPolicy(true);
+  return store({ ...structuredClone(DEFAULT_POLICY), version: (current.version ?? 1) + 1 }, actorId, "reset");
 }

@@ -1,30 +1,28 @@
-// Register a farmer, map their field, and apply — the agent's workflow, in the console.
+// The agent's workflow in the console: register a farmer, map their field, and apply.
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router";
 import type { Polygon } from "@skyscore/engine";
 import { areaHa } from "@skyscore/engine";
 import { api, errorText, post } from "../../lib/api";
-import type { Farm, Farmer, Meta, ShowcaseField } from "../../lib/types";
+import type { Farm, Farmer, Meta } from "../../lib/types";
 import { Pill, useToast } from "../../components/chrome";
 import { MapView } from "../../components/MapView";
 import { PageHead } from "./Layout";
 
-const HUBS = ["Zaria Youth Agripreneur Hub", "Kachia Young Farmers Hub", "Bida Rice Youth Hub", "Kuje Agripreneur Hub"];
+const EMPTY = { firstName: "", lastName: "", phone: "", gender: "", birthYear: "", bvn: "", accountNo: "", hub: "", trained: false, cooperative: "", language: "en", consent: false };
 
 export function NewFarmer() {
   const nav = useNavigate();
   const toast = useToast();
   const [params] = useSearchParams();
   const { data: meta } = useQuery({ queryKey: ["meta"], queryFn: () => api<Meta>("/meta") });
-  const { data: fields = [] } = useQuery({ queryKey: ["showcase"], queryFn: () => api<ShowcaseField[]>("/showcase") });
   const existing = params.get("farmer");
   const { data: known } = useQuery({ queryKey: ["farmer", existing], queryFn: () => api<Farmer>(`/farmers/${existing}`), enabled: !!existing });
 
   const [farmer, setFarmer] = useState<Farmer | null>(null);
-  const [form, setForm] = useState({ firstName: "", lastName: "", phone: "", gender: "female", birthYear: "2001", bvn: "", hub: HUBS[0], trained: true, cooperative: "", language: "en", consent: false });
+  const [form, setForm] = useState(EMPTY);
   const [polygon, setPolygon] = useState<Polygon | null>(null);
-  const [fieldKey, setFieldKey] = useState<string | null>(params.get("field"));
   const [drawing, setDrawing] = useState(false);
   const [crop, setCrop] = useState("maize");
   const [tenure, setTenure] = useState("family");
@@ -34,16 +32,10 @@ export function NewFarmer() {
   useEffect(() => {
     if (known) setFarmer(known);
   }, [known]);
-  useEffect(() => {
-    const f = fields.find((x) => x.key === fieldKey);
-    if (f) {
-      setPolygon(f.polygon);
-      setCrop(f.crop);
-    }
-  }, [fieldKey, fields]);
 
   const set = (k: keyof typeof form) => (e: { target: { value: string; checked?: boolean; type?: string } }) =>
     setForm((f) => ({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+  const digits = (k: "bvn" | "accountNo", max: number) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value.replace(/\D/g, "").slice(0, max) }));
 
   const register = async (e: FormEvent) => {
     e.preventDefault();
@@ -53,12 +45,13 @@ export function NewFarmer() {
         firstName: form.firstName,
         lastName: form.lastName,
         phone: form.phone,
-        gender: form.gender,
+        gender: form.gender || undefined,
         birthYear: Number(form.birthYear) || undefined,
         bvn: form.bvn || undefined,
-        hub: form.hub || undefined,
+        accountNo: form.accountNo || undefined,
+        hub: form.hub.trim() || undefined,
         trained: form.trained,
-        cooperative: form.cooperative || undefined,
+        cooperative: form.cooperative.trim() || undefined,
         language: form.language,
         consent: form.consent,
       });
@@ -76,7 +69,7 @@ export function NewFarmer() {
     if (!farmer || !polygon) return;
     setBusy(true);
     try {
-      const f = await post<{ farm: Farm }>("/farms", { farmerId: farmer.id, polygon, crop, tenure, mapMethod: fieldKey ? "saved" : "tap" });
+      const f = await post<{ farm: Farm }>("/farms", { farmerId: farmer.id, polygon, crop, tenure, mapMethod: "tap" });
       const a = await post<{ applicationId: string }>("/applications", { farmId: f.farm.id });
       toast("Application created: reading the field's satellite history.");
       nav(`/console/applications/${a.applicationId}`);
@@ -118,35 +111,35 @@ export function NewFarmer() {
             </label>
             <label className="field">
               <span className="label">Phone</span>
-              <input className="input" value={form.phone} onChange={set("phone")} placeholder="0803 123 4567" required />
+              <input className="input" value={form.phone} onChange={set("phone")} placeholder="0803 123 4567" inputMode="tel" required />
             </label>
             <label className="field">
               <span className="label">BVN (optional now, needed to borrow)</span>
-              <input className="input" inputMode="numeric" maxLength={11} value={form.bvn} onChange={(e) => setForm((f) => ({ ...f, bvn: e.target.value.replace(/\D/g, "") }))} />
+              <input className="input" inputMode="numeric" value={form.bvn} onChange={digits("bvn", 11)} />
             </label>
             <label className="field">
               <span className="label">Gender</span>
               <select className="select" value={form.gender} onChange={set("gender")}>
+                <option value="">Not given</option>
                 <option value="female">Female</option>
                 <option value="male">Male</option>
               </select>
             </label>
             <label className="field">
               <span className="label">Year of birth</span>
-              <input className="input" inputMode="numeric" value={form.birthYear} onChange={set("birthYear")} />
+              <input className="input" inputMode="numeric" value={form.birthYear} onChange={set("birthYear")} placeholder="e.g. 2001" />
             </label>
             <label className="field">
-              <span className="label">Training hub</span>
-              <select className="select" value={form.hub} onChange={set("hub")}>
-                {HUBS.map((h) => (
-                  <option key={h}>{h}</option>
-                ))}
-                <option value="">None</option>
-              </select>
+              <span className="label">Training hub (optional)</span>
+              <input className="input" value={form.hub} onChange={set("hub")} placeholder="e.g. Zaria Youth Agripreneur Hub" />
             </label>
             <label className="field">
               <span className="label">Cooperative (optional)</span>
               <input className="input" value={form.cooperative} onChange={set("cooperative")} />
+            </label>
+            <label className="field">
+              <span className="label">Farmer's bank account (optional)</span>
+              <input className="input" inputMode="numeric" value={form.accountNo} onChange={digits("accountNo", 10)} placeholder="10-digit NUBAN" />
             </label>
             <label className="field">
               <span className="label">Language for SMS</span>
@@ -191,12 +184,10 @@ export function NewFarmer() {
           <section className="ruled" style={{ gridTemplateColumns: "minmax(0,1.5fr) minmax(320px,1fr)" }}>
             <div style={{ position: "relative", minHeight: 480 }}>
               <MapView
-                shapes={polygon ? [{ id: "p", polygon, outline: true }] : fields.filter((f) => f.kind === "showcase").map((f) => ({ id: f.key, polygon: f.polygon, status: "APPROVED", tooltip: `${f.place} (saved real field)` }))}
-                onSelect={(id) => setFieldKey(id)}
+                shapes={polygon ? [{ id: "p", polygon, outline: true }] : []}
                 drawing={drawing}
                 onDraw={(p) => {
                   setPolygon(p);
-                  setFieldKey(null);
                   setDrawing(false);
                 }}
                 onCancelDraw={() => setDrawing(false)}
@@ -207,21 +198,14 @@ export function NewFarmer() {
             <div className="pad-lg stack gap-16">
               <span className="label sq">The field</span>
               {polygon ? (
-                <p className="lead">{areaHa(polygon).toFixed(2)} hectares{fieldKey ? ` · ${fields.find((f) => f.key === fieldKey)?.place}` : " · drawn on the map"}</p>
+                <p className="lead">{areaHa(polygon).toFixed(2)} hectares · drawn on the map</p>
               ) : (
-                <p className="muted">In the field, the agent walks the boundary with the SkyScore app. Here, tap the corners on the satellite map, or pick a saved real field.</p>
+                <p className="muted">In the field, the agent walks the boundary with the SkyScore app. Here, zoom in and tap the corners on the satellite map.</p>
               )}
               <div className="row gap-8 wrap">
                 <button className="btn ghost small" onClick={() => setDrawing(true)} disabled={drawing}>
-                  Draw on the map
+                  {polygon ? "Redraw" : "Draw on the map"}
                 </button>
-                {fields
-                  .filter((f) => f.kind === "showcase" || f.key === "control-gwagwalada-town")
-                  .map((f) => (
-                    <button key={f.key} className={`btn small ${fieldKey === f.key ? "" : "ghost"}`} onClick={() => setFieldKey(f.key)}>
-                      {f.place.split(",")[0]}
-                    </button>
-                  ))}
               </div>
               <div className="form-grid">
                 <label className="field">

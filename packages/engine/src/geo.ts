@@ -139,7 +139,7 @@ export function validateFarmPolygon(p: Polygon, limits = { minHa: 0.05, maxHa: 5
       break;
     }
   }
-  // Nigeria's bounding box (with a small margin) — the service covers Nigeria.
+  // Nigeria's bounding box, with a small margin: the service covers Nigeria.
   if (r.some(([lng, lat]) => lng < 2.4 || lng > 14.9 || lat < 3.9 || lat > 14.1)) {
     problems.push("Boundary is outside Nigeria.");
   }

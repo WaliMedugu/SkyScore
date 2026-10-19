@@ -27,8 +27,7 @@ export interface RadarPoint {
 export interface Analysis {
   id: string;
   status: string;
-  source: "live" | "snapshot";
-  snapshotKey: string | null;
+  source: string;
   ready: boolean;
   error?: string | null;
   asOf: string;
@@ -61,6 +60,7 @@ export interface Farmer {
   age: number | null;
   bvnMasked: string | null;
   bvnVerified: boolean;
+  bvnCheckedAt: string | null;
   hub: string | null;
   trained: boolean;
   cooperative: string | null;
@@ -68,6 +68,8 @@ export interface Farmer {
   accountNo: string | null;
   priorOnTimeLoans: number;
   consentAt: string | null;
+  ussdPinSet: boolean;
+  smsOk: boolean;
   createdAt: string;
 }
 
@@ -87,7 +89,6 @@ export interface Farm {
   tenure: string | null;
   mapMethod: string | null;
   polygon: Polygon;
-  snapshotKey: string | null;
   analysisId: string | null;
   createdAt: string;
   application: { id: string; status: string; score: number | null; band: string | null; decision: string | null; ghost: boolean; seasonYear: number } | null;
@@ -154,7 +155,34 @@ export interface SeasonChart {
   radar: RadarPoint[];
   expected: { date: string; ndvi: number }[];
   frames: Frame[];
-  snapshotKey: string | null;
+}
+
+export interface Repayment {
+  id: string;
+  amount: number;
+  channel: string;
+  bank_reference: string | null;
+  recorded_by_name: string | null;
+  created_at: string;
+}
+
+export interface Payout {
+  id: string;
+  kind: "DEALER_PAYOUT" | "INSURANCE_CLAIM";
+  loan_id: string | null;
+  dealer_id: string | null;
+  dealer_name?: string | null;
+  voucher_code: string | null;
+  amount: number;
+  beneficiary_name: string | null;
+  bank_name: string | null;
+  account_no: string | null;
+  status: "PENDING" | "SETTLED" | "FAILED";
+  bank_reference: string | null;
+  note: string | null;
+  settled_by_name?: string | null;
+  settled_at: string | null;
+  created_at: string;
 }
 
 export interface Loan {
@@ -176,9 +204,10 @@ export interface Loan {
   seasonYear: number;
   plantingDate: string;
   dueDate: string;
+  paymentRef: string;
   health: string;
   monitor: MonitorResult | null;
-  replayDate: string | null;
+  monitoredAt: string | null;
   createdAt: string;
   updatedAt: string;
   farm: Farm | null;
@@ -187,6 +216,8 @@ export interface Loan {
   journal?: JournalEntry[];
   alerts?: AlertRaw[];
   events?: EventRow[];
+  repayments?: Repayment[];
+  payouts?: Payout[];
   season?: SeasonChart | null;
 }
 
@@ -214,6 +245,7 @@ export interface Alert {
   ackAt: string | null;
   farmName: string | null;
   farmerName: string | null;
+  farmerPhone: string | null;
   lng: number | null;
   lat: number | null;
 }
@@ -226,13 +258,13 @@ export interface EventRow {
   type: string;
   message: string;
   actor?: string | null;
+  actor_name?: string | null;
   createdAt?: string;
   created_at?: string;
 }
 
 export interface Summary {
-  season: number;
-  demoClock: string;
+  businessDate: string;
   farmers: number;
   farms: number;
   hectares: number;
@@ -246,6 +278,7 @@ export interface Summary {
   repaymentRate: number | null;
   alertsOpen: number;
   dealers: number;
+  settlement: { pending: number; pendingValue: number };
 }
 
 export interface MapFeature {
@@ -281,11 +314,16 @@ export interface Dealer {
   state: string | null;
   lng: number | null;
   lat: number | null;
+  bankName: string | null;
   accountNo: string | null;
-  balance: number;
+  accountNoMasked: string | null;
+  accountName: string | null;
+  active: boolean;
   vouchersRedeemed: number;
   valueRedeemed: number;
+  payoutsPending: number;
   vouchers?: Voucher[];
+  payouts?: { id: string; amount: number; status: string; bank_reference: string | null; voucher_code: string | null; created_at: string; settled_at: string | null }[];
 }
 
 export interface Sms {
@@ -293,40 +331,43 @@ export interface Sms {
   to_phone: string;
   body: string;
   kind: string;
+  provider: string | null;
+  status: "QUEUED" | "SENT" | "FAILED";
+  error: string | null;
   created_at: string;
 }
 
-export interface ShowcaseField {
-  key: string;
-  kind: "showcase" | "control";
-  cluster: string;
-  place: string;
-  state: string;
-  crop: string;
-  cropLabel: string;
-  polygon: Polygon;
-  areaHa: number;
-  centroid: [number, number];
-  photosFound: number;
-  clearPhotos: number;
-  score: number;
-  band: string;
-  decision: string;
-  ghost: boolean;
-  cultivatedSeasons: number;
-  seasonsConsidered: number;
-  headline: string;
-  thumbnail: Frame | null;
-  frames: Frame[];
+export interface StaffMember {
+  id: string;
+  email: string;
+  name: string;
+  phone: string | null;
+  role: "officer" | "agent" | "dealer" | "admin";
+  dealerId: string | null;
+  dealerName: string | null;
+  title: string | null;
+  active: boolean;
+  mustChangePassword: boolean;
+  createdAt: string;
+}
+
+export interface Stats {
+  farmers: number;
+  hectares: number;
+  loans: number;
+  disbursed: number;
+  repaymentRate: number | null;
+  ghostFarmsBlocked: number;
+  averageScore: number | null;
+  photosRead: number;
+  radarPasses: number;
+  photosOnRecord: number;
+  fieldsAnalysed: number;
 }
 
 export interface Meta {
   version: string;
-  season: number;
   businessDate: string;
-  demoClock: boolean;
-  sandbox: boolean;
-  offline: boolean;
   ussdCode: string;
   crops: { key: string; label: string; hausa: string; plantMonth: number; maturityDays: number; items: { key: string; name: string; unit: string; qtyPerHa: number; unitPrice: number; tranche: 1 | 2 }[] }[];
 }

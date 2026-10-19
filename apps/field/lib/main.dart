@@ -1,14 +1,23 @@
-// SkyScore field app: agents register farmers, map fields and sign loans; agro-dealers redeem vouchers.
+// SkyScore Field: agents register farmers, map fields and open input loans; agro-dealers redeem vouchers.
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'api.dart';
-import 'screens/home.dart';
-import 'screens/setup.dart';
+import 'config.dart';
+import 'screens/change_password.dart';
+import 'screens/shell.dart';
+import 'screens/sign_in.dart';
+import 'screens/start.dart';
+import 'session.dart';
 import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Session.instance.load();
+  await Supabase.initialize(
+    url: supabaseUrl,
+    publishableKey: supabasePublishableKey,
+    authOptions: const FlutterAuthClientOptions(detectSessionInUri: false),
+  );
+  AppSession.instance.start();
   runApp(const SkyScoreApp());
 }
 
@@ -16,16 +25,26 @@ class SkyScoreApp extends StatelessWidget {
   const SkyScoreApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Session.instance,
-      builder: (context, _) => MaterialApp(
+  Widget build(BuildContext context) => MaterialApp(
         title: 'SkyScore Field',
         debugShowCheckedModeBanner: false,
-        theme: Sk.theme(),
-        // A new key on sign-in/out resets navigation to the right home screen.
-        home: Session.instance.signedIn ? HomeScreen(key: ValueKey(Session.instance.token)) : const SetupScreen(),
-      ),
-    );
+        theme: skTheme(),
+        navigatorKey: navigatorKey,
+        navigatorObservers: [routeObserver],
+        home: ListenableBuilder(listenable: AppSession.instance, builder: (context, _) => _firstScreen(AppSession.instance)),
+      );
+}
+
+/// The first screen for the session: sign-in, the forced password change, or the app itself.
+Widget _firstScreen(AppSession s) {
+  final me = s.me;
+  if (s.phase == Phase.ready && me != null) {
+    return me.mustChangePassword ? const ChangePasswordScreen(forced: true) : Shell(key: ValueKey(me.id), me: me);
   }
+  return switch (s.phase) {
+    Phase.loading => const SplashScreen(message: 'Opening your workspace…'),
+    Phase.signedOut => SignInScreen(notice: s.notice),
+    Phase.failed => StartFailedScreen(error: s.failure),
+    Phase.starting || Phase.ready => const SplashScreen(),
+  };
 }

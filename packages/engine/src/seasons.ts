@@ -23,8 +23,8 @@ export function usableOptical(obs: OpticalObs[], policy: Policy): OpticalObs[] {
 }
 
 /**
- * The history model judges every year on the same photo budget — the clearest two per rainy-season month,
- * one per dry month, at least 8 days apart — because peak and quantile statistics drift upward when a year
+ * The history model judges every year on the same photo budget (the clearest two per rainy-season month,
+ * one per dry month, at least 8 days apart), because peak and quantile statistics drift upward when a year
  * simply has more photos. (Monitoring uses every photo; this is only for comparing seasons fairly.)
  */
 export function historySample(clear: OpticalObs[]): OpticalObs[] {

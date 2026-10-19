@@ -1,4 +1,5 @@
-// Tiny API client: JSON in/out, bearer token, readable errors.
+// Tiny API client: JSON in and out, the Supabase session as a bearer token, readable errors.
+import { supabase } from "./supabase";
 
 export class ApiError extends Error {
   constructor(
@@ -12,57 +13,26 @@ export class ApiError extends Error {
 
 export interface User {
   id: string;
-  username: string;
+  email: string;
   name: string;
   role: "officer" | "agent" | "dealer" | "admin";
   dealerId: string | null;
+  title: string | null;
+  mustChangePassword: boolean;
 }
 
-const KEY = "skyscore.session";
-function load(): { token: string; user: User } | null {
-  try {
-    const raw = localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as { token: string; user: User }) : null;
-  } catch {
-    return null;
-  }
+async function accessToken(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
 }
-let session = load();
 
-export const auth = {
-  get token() {
-    return session?.token ?? null;
-  },
-  get user() {
-    return session?.user ?? null;
-  },
-  set(token: string, user: User) {
-    session = { token, user };
-    try {
-      localStorage.setItem(KEY, JSON.stringify(session));
-    } catch {
-      /* private mode: keep it in memory */
-    }
-    window.dispatchEvent(new Event("skyscore:auth"));
-  },
-  clear() {
-    session = null;
-    try {
-      localStorage.removeItem(KEY);
-    } catch {
-      /* ignore */
-    }
-    window.dispatchEvent(new Event("skyscore:auth"));
-  },
-};
-
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+export async function apiResponse(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<Response> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers["content-type"] = "application/json";
-  if (session?.token) headers.authorization = `Bearer ${session.token}`;
-  let res: Response;
+  const token = await accessToken();
+  if (token) headers.authorization = `Bearer ${token}`;
   try {
-    res = await fetch(`/api/v1${path}`, {
+    return await fetch(`/api/v1${path}`, {
       method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -72,6 +42,10 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     if ((e as Error).name === "AbortError") throw e;
     throw new ApiError(0, "Can't reach the SkyScore server. Check the connection.");
   }
+}
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+  const res = await apiResponse(path, opts);
   const text = await res.text();
   let data: unknown = null;
   try {
@@ -81,7 +55,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   }
   if (!res.ok) {
     const err = (data as { error?: { message?: string; details?: { field: string; message: string }[] } } | null)?.error;
-    if (res.status === 401 && session) auth.clear();
+    if (res.status === 401) void supabase.auth.signOut();
     throw new ApiError(res.status, err?.message ?? `Request failed (${res.status}).`, err?.details);
   }
   return data as T;
@@ -90,10 +64,19 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 export const post = <T = unknown>(path: string, body: unknown = {}) => api<T>(path, { method: "POST", body });
 export const patch = <T = unknown>(path: string, body: unknown) => api<T>(path, { method: "PATCH", body });
 
-/** URL of one time-lapse frame (served from saved snapshots when available). */
-export function frameUrl(f: { sceneId: string; bbox: number[] }, kind: "rgb" | "ndvi" = "rgb", snap?: string | null, size = 256) {
+/** Download an authenticated file (CSV exports). */
+export async function download(path: string, filename: string) {
+  const res = await apiResponse(path);
+  if (!res.ok) throw new ApiError(res.status, `Download failed (${res.status}).`);
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href: url, download: filename });
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** URL of one time-lapse frame. */
+export function frameUrl(f: { sceneId: string; bbox: number[] }, kind: "rgb" | "ndvi" = "rgb", size = 256) {
   const q = new URLSearchParams({ bbox: f.bbox.join(","), kind, size: String(size) });
-  if (snap) q.set("snap", snap);
   return `/api/v1/scenes/${encodeURIComponent(f.sceneId)}/image?${q}`;
 }
 

@@ -25,7 +25,7 @@ export interface BundleOptions {
   /** Half-size of the neighbourhood box in metres. */
   hoodHalfM?: number;
   /**
-   * Seasons from this year on are read in full — every photo and radar pass from spring to harvest — so a
+   * Seasons from this year on are read in full (every photo and radar pass from spring to harvest), so a
    * crop can be followed week by week. Older seasons are sampled. Default: the year before `asOf`.
    */
   denseFromYear?: number;

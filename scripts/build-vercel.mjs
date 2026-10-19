@@ -1,10 +1,8 @@
 // Build SkyScore for Vercel with the Build Output API (https://vercel.com/docs/build-output-api/v3):
 //   .vercel/output/static/              the website (and the Flutter field app at /field/) on Vercel's CDN
-//   .vercel/output/functions/api.func/  the whole API as one Node.js function, with the real-field snapshots
-//                                       and a pre-seeded database that each cold start copies into /tmp
+//   .vercel/output/functions/api.func/  the whole API as one Node.js function (data lives in Supabase)
 // Vercel runs this as the project's build command (see vercel.json). Locally: node scripts/build-vercel.mjs
 import { execSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +24,7 @@ const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(STATIC, { recursive: true });
-mkdirSync(join(FUNC, "data"), { recursive: true });
+mkdirSync(FUNC, { recursive: true });
 
 step("Website (Vite)");
 sh("npm run build -w @skyscore/web");
@@ -53,27 +51,6 @@ await build({
   banner: { js: "import { createRequire as __skyCreateRequire } from 'node:module'; const require = __skyCreateRequire(import.meta.url);" },
 });
 
-step("Real-field snapshots");
-cpSync(join(ROOT, "data", "snapshots"), join(FUNC, "data", "snapshots"), { recursive: true });
-
-step("Pre-seeded demo bank (template database)");
-const template = join(FUNC, "data", "demo.db");
-sh(`npx tsx apps/api/src/seed/run.ts --template`, {
-  SKYSCORE_DB: template,
-  SKYSCORE_OFFLINE: "1",
-  // The build machine needs no persistent secret; the deployment gets its own below.
-  SKYSCORE_JWT_SECRET: "build-only",
-});
-
-step("Signing key");
-if (process.env.SKYSCORE_JWT_SECRET) {
-  console.log("  using SKYSCORE_JWT_SECRET from the project's environment variables");
-} else {
-  // One random key per deployment, shared by all of its instances (sessions survive cold starts).
-  writeFileSync(join(FUNC, "data", ".jwt-secret"), randomBytes(32).toString("hex"));
-  console.log("  generated a key for this deployment (set SKYSCORE_JWT_SECRET to keep sessions across deployments)");
-}
-
 writeFileSync(
   join(FUNC, ".vc-config.json"),
   JSON.stringify(
@@ -83,7 +60,7 @@ writeFileSync(
       launcherType: "Nodejs",
       shouldAddHelpers: false,
       supportsResponseStreaming: true,
-      // Live reads of a never-seen field can take a minute; saved fields answer in seconds.
+      // Reading a never-seen field can take a minute; the daily monitoring run gets the full budget.
       maxDuration: 300,
       // Closest Vercel region to both Nigeria and the satellite archive (Microsoft Planetary Computer, West Europe).
       regions: [process.env.SKYSCORE_REGION ?? "lhr1"],
@@ -99,6 +76,8 @@ writeFileSync(
   JSON.stringify(
     {
       version: 3,
+      // Daily monitoring from space, 06:00 West Africa Time. Vercel sends CRON_SECRET as a bearer token.
+      crons: [{ path: "/api/v1/cron/daily", schedule: "0 5 * * *" }],
       routes: [
         { src: "^/assets/(.*)$", headers: { "cache-control": "public, max-age=31536000, immutable" }, continue: true },
         // Every API path goes to the one function (it restores the original path from __p if needed).

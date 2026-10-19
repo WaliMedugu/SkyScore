@@ -44,7 +44,7 @@ const fmt = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB"
  * - a crop is proven by a clear photo greener than the bare field, by any photo above `greenThroughCloud`
  *   (cloud and shadow only ever lower NDVI), or by radar VH rising over the bare pre-season;
  * - a missing crop is only declared from evidence of absence (clear photos of bare ground, or flat radar),
- *   never from clouds alone — then the field is marked unverified and an agent is asked to look.
+ *   never from clouds alone. Without either, the field is marked unverified and an agent is asked to look.
  */
 export function monitorField(inp: MonitorInput): MonitorResult {
   const { policy, crop, plantingDate, asOf } = inp;
@@ -74,7 +74,7 @@ export function monitorField(inp: MonitorInput): MonitorResult {
   const greenRadar = radarRise !== null && radarRise >= M.radarVhRise;
   const verified = greenOptical || greenRadar;
 
-  // When did it actually go in? First green photo minus three weeks — only if a photo shortly before shows it wasn't green yet.
+  // When did it actually go in? First green photo minus three weeks, but only if a photo shortly before shows it wasn't green yet.
   let plantedAround: string | null = null;
   const firstGreen = green[0];
   if (firstGreen) {

@@ -4,10 +4,8 @@ dist/
 *.log
 .DS_Store
 
-# runtime data (rebuilt by `npm run seed`)
-data/skyscore.db
-data/skyscore.db-*
-data/cache/
+# Local data: archive caches from the command-line tools
+data/
 
 # flutter
 apps/field/build/
@@ -23,9 +21,6 @@ apps/field/macos/Flutter/ephemeral/
 
 # Flutter debug symbols (not needed to run the field app)
 apps/web/public/field/**/*.symbols
-# Logs from snapshot builds
-data/*.log
-data/.secret
 
 # Vercel build output (node scripts/build-vercel.mjs) and local Vercel CLI state
 .vercel/

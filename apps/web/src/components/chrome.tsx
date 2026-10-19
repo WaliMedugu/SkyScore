@@ -97,7 +97,7 @@ export function TopBar({ links, cta, extra }: { links?: { to: string; label: str
   );
 }
 
-/** Fade elements in as they scroll into view — including ones rendered later, when data arrives. */
+/** Fade elements in as they scroll into view, including ones rendered later when data arrives. */
 export function useReveal<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   useEffect(() => {

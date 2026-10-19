@@ -9,12 +9,10 @@ import { MapView } from "../../components/MapView";
 import { PageHead } from "./Layout";
 
 type Detail = Farmer & {
-  account: { account_no: string; balance: number } | null;
   farms: Farm[];
   applications: Application[];
   loans: Loan[];
   sms: Sms[];
-  ussdPinSet: boolean;
 };
 
 export function FarmerDetail() {
@@ -23,9 +21,8 @@ export function FarmerDetail() {
   const qc = useQueryClient();
   const toast = useToast();
   const { data: f } = useQuery({ queryKey: ["farmer", id], queryFn: () => api<Detail>(`/farmers/${id}`) });
-  const [modal, setModal] = useState<"bvn" | "pin" | "deposit" | null>(null);
+  const [modal, setModal] = useState<"bvn" | "pin" | null>(null);
   const [value, setValue] = useState("");
-  const [memo, setMemo] = useState("");
   const [busy, setBusy] = useState(false);
   if (!f) return <Loading />;
 
@@ -33,18 +30,14 @@ export function FarmerDetail() {
     setBusy(true);
     try {
       if (modal === "bvn") {
-        const r = await post<{ verified: boolean; message: string }>(`/farmers/${f.id}/verify-bvn`, value ? { bvn: value } : {});
+        const r = await post<{ verified: boolean; message: string }>(`/farmers/${f.id}/verify-bvn`, { bvn: value });
         toast(r.message, !r.verified);
       } else if (modal === "pin") {
         await post(`/farmers/${f.id}/ussd-pin`, { pin: value });
         toast("USSD PIN set.");
-      } else if (modal === "deposit") {
-        await post("/sandbox/deposit", { farmerId: f.id, amount: Number(value), memo: memo || undefined });
-        toast(`${naira(Number(value))} credited to the farmer's account.`);
       }
       setModal(null);
       setValue("");
-      setMemo("");
       await qc.invalidateQueries();
     } catch (e) {
       toast(errorText(e), true);
@@ -53,18 +46,29 @@ export function FarmerDetail() {
     }
   };
 
+  const switchSms = async () => {
+    try {
+      await post(`/farmers/${f.id}/sms`, { on: !f.smsOk });
+      toast(f.smsOk ? "SMS switched off for this farmer." : "SMS switched on.");
+      await qc.invalidateQueries();
+    } catch (e) {
+      toast(errorText(e), true);
+    }
+  };
+
   return (
     <div>
       <PageHead label={`Farmer · joined ${date(f.createdAt)}`} title={f.name}>
         <Pill status={f.bvnVerified ? "VERIFIED" : "PENDING"} label={f.bvnVerified ? `BVN ${f.bvnMasked}` : "BVN not verified"} />
+        {!f.smsOk && <Pill status="PENDING" label="SMS off" />}
+        <button className="btn ghost" onClick={switchSms}>
+          {f.smsOk ? "Switch SMS off" : "Switch SMS on"}
+        </button>
         <button className="btn ghost" onClick={() => setModal("bvn")}>
           Verify BVN
         </button>
         <button className="btn ghost" onClick={() => setModal("pin")}>
           {f.ussdPinSet ? "Reset" : "Set"} USSD PIN
-        </button>
-        <button className="btn ghost" onClick={() => setModal("deposit")}>
-          Credit account (sandbox)
         </button>
         <button className="btn lime" onClick={() => nav(`/console/farmers/new?farmer=${f.id}`)}>
           Map a field <span className="arrow">→</span>
@@ -73,8 +77,8 @@ export function FarmerDetail() {
 
       <section className="ruled cols-4">
         <div className="kpi block">
-          <span className="v num">{f.account ? naira(f.account.balance) : "—"}</span>
-          <span className="label k">Ecobank account {f.account?.account_no ?? "opens with the first loan"}</span>
+          <span className="v num">{f.loans.length}</span>
+          <span className="label k">Loans · {f.accountNo ? `bank account •••${f.accountNo.slice(-4)}` : "no bank account on file"}</span>
         </div>
         <div className="kpi">
           <span className="v num">{f.farms.length}</span>
@@ -82,7 +86,7 @@ export function FarmerDetail() {
         </div>
         <div className="kpi accent">
           <span className="v num">{f.priorOnTimeLoans}</span>
-          <span className="label k">Loans repaid on time — each one raises the next limit</span>
+          <span className="label k">Loans repaid on time: each one raises the next limit</span>
         </div>
         <div className="kpi fogbg">
           <span className="v" style={{ fontSize: 28, letterSpacing: "-0.02em" }}>
@@ -170,7 +174,7 @@ export function FarmerDetail() {
               <div key={m.id} className="bubble">
                 {m.body}
                 <div className="label faint" style={{ marginTop: 6 }}>
-                  {m.kind} · {date(m.created_at)} {time(m.created_at)}
+                  {m.kind} · {m.status.toLowerCase()} · {date(m.created_at)} {time(m.created_at)}
                 </div>
               </div>
             ))}
@@ -179,7 +183,7 @@ export function FarmerDetail() {
       </section>
 
       {modal && (
-        <Modal title={modal === "bvn" ? "Verify BVN" : modal === "pin" ? "USSD PIN" : "Credit account (sandbox)"} onClose={() => setModal(null)}>
+        <Modal title={modal === "bvn" ? "Verify BVN" : "USSD PIN"} onClose={() => setModal(null)}>
           <form
             className="stack gap-16"
             onSubmit={(e) => {
@@ -187,21 +191,19 @@ export function FarmerDetail() {
               void submit();
             }}
           >
-            {modal === "bvn" && <p className="muted">The farmer approves the check on their phone (NIBSS iGree in production). Leave empty to re-check the BVN on file.</p>}
-            {modal === "pin" && <p className="muted">The farmer types a 4-digit PIN on the agent's phone. It protects USSD repayments.</p>}
-            {modal === "deposit" && <p className="muted">Simulates money arriving in the farmer's account, e.g. from a harvest sale, so repayments can be shown.</p>}
+            {modal === "bvn" && <p className="muted">Checked with the BVN service against the farmer's name. SkyScore keeps only the last 4 digits.</p>}
+            {modal === "pin" && <p className="muted">The farmer types a 4-digit PIN on the agent's phone. USSD asks for it before showing their loan.</p>}
             <input
               className="input big"
               inputMode="numeric"
               type={modal === "pin" ? "password" : "text"}
-              maxLength={modal === "bvn" ? 11 : modal === "pin" ? 4 : 9}
+              maxLength={modal === "bvn" ? 11 : 4}
               value={value}
               onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))}
-              placeholder={modal === "bvn" ? "11-digit BVN" : modal === "pin" ? "••••" : "Amount in naira"}
+              placeholder={modal === "bvn" ? "11-digit BVN" : "••••"}
               aria-label="Value"
             />
-            {modal === "deposit" && <input className="input" value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="Memo, e.g. Maize sale at Samaru market" />}
-            <button className="btn lime" disabled={busy || (modal === "pin" && value.length !== 4) || (modal === "deposit" && !Number(value))}>
+            <button className="btn lime" disabled={busy || (modal === "pin" ? value.length !== 4 : value.length !== 11)}>
               Confirm <span className="arrow">→</span>
             </button>
           </form>

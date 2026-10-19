@@ -1,25 +1,28 @@
 // Applications, loans and vouchers.
 import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
 import { requireAuth, requireRole, type AppEnv } from "../auth.ts";
 import { config } from "../config.ts";
 import { all } from "../db.ts";
 import {
   acceptApplication,
+  acceptInPerson,
   createApplication,
   decideApplication,
   getApplication,
   getLoan,
   getVoucher,
   monitorLoan,
+  recordRepayment,
   redeemVoucher,
-  repay,
   rescoreApplication,
   seasonChart,
   sendOtp,
 } from "../lending.ts";
-import { AcceptSchema, ApplicationCreateSchema, DecisionSchema, MonitorSchema, RedeemSchema, RepaySchema } from "../schemas.ts";
+import { AcceptInPersonSchema, AcceptSchema, ApplicationCreateSchema, DecisionSchema, MonitorSchema, RedeemSchema, RepaySchema } from "../schemas.ts";
 import { ApiError, body } from "../util.ts";
-import { applicationDto, loanDto, voucherDto, type ApplicationRow, type LoanRow, type VoucherRow } from "../views.ts";
+import { applicationDetail, applicationDtos, loanDetail, loanDtos, voucherDto, voucherDtos, type ApplicationRow, type LoanRow, type VoucherRow } from "../views.ts";
+import { pipeJob } from "./public.ts";
 
 const STATUS = /^[A-Z_]{3,20}$/;
 
@@ -28,7 +31,7 @@ const STATUS = /^[A-Z_]{3,20}$/;
 export const applicationRoutes = new Hono<AppEnv>();
 applicationRoutes.use("*", requireAuth("agent", "officer"));
 
-applicationRoutes.get("/", (c) => {
+applicationRoutes.get("/", async (c) => {
   const status = c.req.query("status");
   const season = Number(c.req.query("season")) || null;
   const where: string[] = [];
@@ -41,38 +44,56 @@ applicationRoutes.get("/", (c) => {
     where.push("season_year = ?");
     params.push(season);
   }
-  const rows = all<ApplicationRow>(`SELECT * FROM applications ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 500`, ...params);
-  return c.json(rows.map((a) => applicationDto(a)));
+  const rows = await all<ApplicationRow>(`SELECT * FROM applications ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 500`, ...params);
+  return c.json(await applicationDtos(rows));
 });
 
 applicationRoutes.post("/", async (c) => {
   const b = await body(c, ApplicationCreateSchema);
-  const { finished, ...r } = createApplication(b.farmId, c.get("user").id, b.seasonYear);
+  const { finished, job, ...r } = await createApplication(b.farmId, c.get("user").id, b.seasonYear);
   // Serverless instances can't keep working after the response, so the request waits for the score.
   if (config.serverless) await finished;
-  return c.json({ ...r, application: applicationDto(getApplication(r.applicationId)) }, config.serverless ? 201 : 202);
+  return c.json({ ...r, jobId: job.id, application: await applicationDetail(await getApplication(r.applicationId)) }, config.serverless ? 201 : 202);
 });
 
-applicationRoutes.get("/:id", (c) => c.json(applicationDto(getApplication(c.req.param("id")), true)));
+/** Create an application and stream its satellite analysis; the last event carries the scored application. */
+applicationRoutes.post("/stream", async (c) => {
+  const b = await body(c, ApplicationCreateSchema);
+  const { job, applicationId } = await createApplication(b.farmId, c.get("user").id, b.seasonYear);
+  return streamSSE(c, async (stream) => {
+    const open = await pipeJob(stream, job);
+    if (!open) return;
+    await stream.writeSSE({ event: "application", data: JSON.stringify(await applicationDetail(await getApplication(applicationId))) });
+  });
+});
+
+applicationRoutes.get("/:id", async (c) => c.json(await applicationDetail(await getApplication(c.req.param("id")))));
 
 applicationRoutes.post("/:id/decision", requireRole("officer"), async (c) => {
   const b = await body(c, DecisionSchema);
-  decideApplication(c.req.param("id"), b.action, b.note ?? "", c.get("user").id);
-  return c.json(applicationDto(getApplication(c.req.param("id")), true));
+  await decideApplication(c.req.param("id"), b.action, b.note ?? "", c.get("user").id);
+  return c.json(await applicationDetail(await getApplication(c.req.param("id"))));
 });
 
-applicationRoutes.post("/:id/otp", (c) => c.json(sendOtp(c.req.param("id"), c.get("user").id)));
+applicationRoutes.post("/:id/otp", async (c) => c.json(await sendOtp(c.req.param("id"), c.get("user").id)));
 
 applicationRoutes.post("/:id/accept", async (c) => {
   const { otp } = await body(c, AcceptSchema);
-  const loanId = acceptApplication(c.req.param("id"), otp, c.get("user").id);
-  return c.json(loanDto(getLoan(loanId), true), 201);
+  const loanId = await acceptApplication(c.req.param("id"), otp, c.get("user").id);
+  return c.json(await loanDetail(await getLoan(loanId)), 201);
+});
+
+/** Consent signed in person on the paper loan form (recorded by a loan officer). */
+applicationRoutes.post("/:id/accept-in-person", requireRole("officer"), async (c) => {
+  const { formRef } = await body(c, AcceptInPersonSchema);
+  const loanId = await acceptInPerson(c.req.param("id"), formRef, c.get("user").id);
+  return c.json(await loanDetail(await getLoan(loanId)), 201);
 });
 
 applicationRoutes.post("/:id/rescore", requireRole("officer"), async (c) => {
-  const { finished, ...r } = rescoreApplication(c.req.param("id"), c.get("user").id);
+  const { finished, ...r } = await rescoreApplication(c.req.param("id"), c.get("user").id);
   if (config.serverless) await finished;
-  return c.json({ ...r, application: applicationDto(getApplication(c.req.param("id")), true) }, r.jobId && !config.serverless ? 202 : 200);
+  return c.json({ ...r, application: await applicationDetail(await getApplication(c.req.param("id"))) }, r.jobId && !config.serverless ? 202 : 200);
 });
 
 /* ── Loans ─────────────────────────────────────────────────────────────── */
@@ -80,7 +101,7 @@ applicationRoutes.post("/:id/rescore", requireRole("officer"), async (c) => {
 export const loanRoutes = new Hono<AppEnv>();
 loanRoutes.use("*", requireAuth("agent", "officer"));
 
-loanRoutes.get("/", (c) => {
+loanRoutes.get("/", async (c) => {
   const q = c.req.query();
   const where: string[] = [];
   const params: unknown[] = [];
@@ -100,34 +121,34 @@ loanRoutes.get("/", (c) => {
     where.push("farmer_id = ?");
     params.push(q.farmerId);
   }
-  const rows = all<LoanRow>(`SELECT * FROM loans ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 500`, ...params);
-  return c.json(rows.map((l) => loanDto(l)));
+  const rows = await all<LoanRow>(`SELECT * FROM loans ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT 500`, ...params);
+  return c.json(await loanDtos(rows));
 });
 
-loanRoutes.get("/:id", (c) => {
-  const loan = getLoan(c.req.param("id"));
-  return c.json({ ...loanDto(loan, true), season: seasonChart(loan) });
+loanRoutes.get("/:id", async (c) => {
+  const loan = await getLoan(c.req.param("id"));
+  return c.json({ ...(await loanDetail(loan)), season: await seasonChart(loan) });
 });
 
 loanRoutes.post("/:id/monitor", async (c) => {
   const b = await body(c, MonitorSchema);
   await monitorLoan(c.req.param("id"), b.asOf, c.get("user").id);
-  const loan = getLoan(c.req.param("id"));
-  return c.json({ ...loanDto(loan, true), season: seasonChart(loan) });
+  const loan = await getLoan(c.req.param("id"));
+  return c.json({ ...(await loanDetail(loan)), season: await seasonChart(loan) });
 });
 
-loanRoutes.post("/:id/repayments", async (c) => {
+loanRoutes.post("/:id/repayments", requireRole("officer"), async (c) => {
   const b = await body(c, RepaySchema);
-  const r = repay(c.req.param("id"), b.amount, b.channel ?? "AGENT", c.get("user").id);
-  return c.json({ ...r, loan: loanDto(getLoan(c.req.param("id")), true) }, 201);
+  const r = await recordRepayment(c.req.param("id"), b.amount, b.channel, b.bankReference, c.get("user").id);
+  return c.json({ ...r, loan: await loanDetail(await getLoan(c.req.param("id"))) }, 201);
 });
 
-/* ── Vouchers (dealers redeem, agents and officers look up) ────────────── */
+/* ── Vouchers (dealers redeem; agents and officers look up) ────────────── */
 
 export const voucherRoutes = new Hono<AppEnv>();
 voucherRoutes.use("*", requireAuth("dealer", "agent", "officer"));
 
-voucherRoutes.get("/", (c) => {
+voucherRoutes.get("/", async (c) => {
   const user = c.get("user");
   const status = c.req.query("status");
   const where: string[] = [];
@@ -143,20 +164,20 @@ voucherRoutes.get("/", (c) => {
     where.push("status = ?");
     params.push(status);
   }
-  const rows = all<VoucherRow>(
-    `SELECT * FROM vouchers ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY COALESCE(redeemed_at, issued_at) DESC LIMIT 300`,
+  const rows = await all<VoucherRow>(
+    `SELECT * FROM vouchers ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY COALESCE(redeemed_at, issued_at) DESC NULLS LAST LIMIT 300`,
     ...params,
   );
-  return c.json(rows.map(voucherDto));
+  return c.json(await voucherDtos(rows));
 });
 
-voucherRoutes.get("/:code", (c) => c.json(voucherDto(getVoucher(c.req.param("code")))));
+voucherRoutes.get("/:code", async (c) => c.json(await voucherDto(await getVoucher(c.req.param("code")))));
 
 voucherRoutes.post("/:code/redeem", requireRole("dealer", "officer"), async (c) => {
   const user = c.get("user");
   const b = await body(c, RedeemSchema);
   const dealerId = user.role === "dealer" ? user.dealerId : b.dealerId;
   if (!dealerId) throw new ApiError(422, "Choose the agro-dealer handing over the inputs.");
-  const r = redeemVoucher(c.req.param("code"), dealerId, user.id);
-  return c.json({ ...r, voucher: voucherDto(getVoucher(r.code)) });
+  const r = await redeemVoucher(c.req.param("code"), dealerId, user.id);
+  return c.json({ ...r, voucher: await voucherDto(await getVoucher(r.code)) });
 });

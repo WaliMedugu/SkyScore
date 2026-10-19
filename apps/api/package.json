@@ -7,19 +7,24 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
-    "seed": "tsx src/seed/run.ts",
+    "staff:add": "tsx src/cli/add-staff.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "calibrate": "tsx src/cli/calibrate.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.5",
     "@scalar/hono-api-reference": "0.12.13",
     "@skyscore/engine": "*",
     "@skyscore/satellite": "*",
+    "@supabase/supabase-js": "2.118.0",
     "hono": "4.13.13",
+    "jose": "6.2.12",
+    "postgres": "3.4.9",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.10",
     "@types/node": "^24",
     "tsx": "4.23.15",
     "typescript": "5.9.3",

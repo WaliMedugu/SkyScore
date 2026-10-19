@@ -5,7 +5,6 @@ import { DEFAULT_POLICY, assess, bboxPolygon, boxAround, type LngLat, type Polyg
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const CACHE_DIR = join(ROOT, "data", "cache", "http");
-export const SNAP_DIR = join(ROOT, "data", "snapshots");
 export const AS_OF = new Date().toISOString().slice(0, 10);
 
 export const http = new Http({ cache: new FileCache(CACHE_DIR), concurrency: 10, retries: 6 });

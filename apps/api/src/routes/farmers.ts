@@ -1,32 +1,21 @@
-// Farmers and their farms (field agents and loan officers).
+// Farmers and their fields (field agents and loan officers).
 import { Hono } from "hono";
 import { areaHa, bbox, centroid, pointInPolygon, polygonKey, round, type CropKey, type Polygon } from "@skyscore/engine";
-import { core, sendSms, smsFor, verifyBvn } from "../adapters.ts";
 import { analysisDto, startAnalysis } from "../analysis.ts";
 import { requireAuth, type AppEnv } from "../auth.ts";
 import { config } from "../config.ts";
-import { all, logEvent, now, one, run } from "../db.ts";
-import { decisionDate, setUssdPin } from "../lending.ts";
+import { all, json, logEvent, now, one, run, tx } from "../db.ts";
+import { decisionDate, getFarm, getFarmer, setUssdPin } from "../lending.ts";
 import { getPolicy } from "../policy.ts";
-import { snapshots } from "../satellite.ts";
-import { BvnSchema, FarmCreateSchema, FarmerCreateSchema, UssdPinSchema } from "../schemas.ts";
+import { bvnChecker, bvnHash } from "../providers/bvn.ts";
+import { sendSms, smsFor } from "../providers/sms.ts";
+import { BvnSchema, FarmCreateSchema, FarmerCreateSchema, SmsSwitchSchema, UssdPinSchema } from "../schemas.ts";
 import { ApiError, body, conflict, id, notFound } from "../util.ts";
-import { applicationDto, farmDto, farmerDto, farmerProfile, loanDto, type ApplicationRow, type FarmRow, type FarmerRow, type LoanRow } from "../views.ts";
+import { applicationDtos, farmDto, farmDtos, farmerDto, farmerProfile, loanDtos, type ApplicationRow, type FarmRow, type FarmerRow, type LoanRow } from "../views.ts";
 
 const intParam = (v: string | undefined, lo: number, hi: number, dflt: number) => {
   const n = Number(v);
   return Number.isInteger(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
-};
-
-const getFarmer = (farmerId: string) => {
-  const f = one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", farmerId);
-  if (!f) throw notFound("Farmer");
-  return f;
-};
-const getFarm = (farmId: string) => {
-  const f = one<FarmRow>("SELECT * FROM farms WHERE id = ?", farmId);
-  if (!f) throw notFound("Farm");
-  return f;
 };
 
 /* ── Farmers ───────────────────────────────────────────────────────────── */
@@ -34,110 +23,180 @@ const getFarm = (farmId: string) => {
 export const farmerRoutes = new Hono<AppEnv>();
 farmerRoutes.use("*", requireAuth("agent", "officer"));
 
-farmerRoutes.get("/", (c) => {
+farmerRoutes.get("/", async (c) => {
   const q = (c.req.query("q") ?? "").trim();
   const limit = intParam(c.req.query("limit"), 1, 200, 50);
   const offset = intParam(c.req.query("offset"), 0, 1_000_000, 0);
   const digits = q.replace(/\D/g, "");
-  const where = q ? "WHERE (first_name || ' ' || last_name) LIKE ? OR phone LIKE ? OR id = ? OR hub LIKE ?" : "";
+  const where = q ? "WHERE (first_name || ' ' || last_name) ILIKE ? OR phone LIKE ? OR id = ? OR hub ILIKE ?" : "";
   const params = q ? [`%${q}%`, digits ? `%${digits}%` : "-", q, `%${q}%`] : [];
-  const rows = all<FarmerRow>(`SELECT * FROM farmers ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`, ...params, limit, offset);
-  const total = one<{ n: number }>(`SELECT COUNT(*) n FROM farmers ${where}`, ...params)?.n ?? 0;
+  const [rows, total] = await Promise.all([
+    all<FarmerRow>(`SELECT * FROM farmers ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`, ...params, limit, offset),
+    one<{ n: number }>(`SELECT COUNT(*)::int n FROM farmers ${where}`, ...params),
+  ]);
+  const ids = JSON.stringify(rows.map((r) => r.id));
+  const [farms, loans] = rows.length
+    ? await Promise.all([
+        all<{ farmer_id: string; n: number; ha: number }>(
+          "SELECT farmer_id, COUNT(*)::int n, COALESCE(SUM(area_ha),0)::float8 ha FROM farms WHERE farmer_id IN (SELECT jsonb_array_elements_text(?::jsonb)) GROUP BY farmer_id",
+          ids,
+        ),
+        all<{ farmer_id: string; id: string; state: string; health: string }>(
+          "SELECT DISTINCT ON (farmer_id) farmer_id, id, state, health FROM loans WHERE farmer_id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY farmer_id, created_at DESC",
+          ids,
+        ),
+      ])
+    : [[], []];
+  const farmsBy = new Map(farms.map((f) => [f.farmer_id, f]));
+  const loanBy = new Map(loans.map((l) => [l.farmer_id, l]));
   return c.json({
-    total,
+    total: total?.n ?? 0,
     items: rows.map((r) => {
-      const farms = one<{ n: number; ha: number }>("SELECT COUNT(*) n, COALESCE(SUM(area_ha),0) ha FROM farms WHERE farmer_id = ?", r.id);
-      const loan = one<{ id: string; state: string; health: string }>("SELECT id, state, health FROM loans WHERE farmer_id = ? ORDER BY created_at DESC LIMIT 1", r.id);
-      return { ...farmerDto(r), farms: farms?.n ?? 0, hectares: round(farms?.ha ?? 0, 2), latestLoan: loan ?? null };
+      const l = loanBy.get(r.id);
+      return {
+        ...farmerDto(r),
+        farms: farmsBy.get(r.id)?.n ?? 0,
+        hectares: round(farmsBy.get(r.id)?.ha ?? 0, 2),
+        latestLoan: l ? { id: l.id, state: l.state, health: l.health } : null,
+      };
     }),
   });
 });
 
+/** Check a BVN with the provider; the number itself is not kept. */
+async function checkBvn(bvn: string, firstName: string, lastName: string, farmerId: string | null) {
+  const hash = bvnHash(bvn);
+  const taken = await one<{ id: string }>("SELECT id FROM farmers WHERE bvn_hash = ?", hash);
+  if (taken && taken.id !== farmerId) throw conflict("This BVN is already registered to another farmer.");
+  const r = await bvnChecker().validate(bvn, firstName, lastName);
+  return { ...r, hash, last4: bvn.slice(-4) };
+}
+
 farmerRoutes.post("/", async (c) => {
   const b = await body(c, FarmerCreateSchema);
   const user = c.get("user");
-  if (one("SELECT 1 FROM farmers WHERE phone = ?", b.phone)) throw conflict("A farmer with this phone number is already registered.");
-  if (b.bvn && one("SELECT 1 FROM farmers WHERE bvn = ?", b.bvn)) throw conflict("This BVN is already registered to another farmer.");
-  const bvn = b.bvn ? verifyBvn(b.bvn, b.firstName, b.lastName) : null;
+  if (await one("SELECT 1 FROM farmers WHERE phone = ?", b.phone)) throw conflict("A farmer with this phone number is already registered.");
+  // A BVN is checked at registration when the BVN service is available; otherwise it is verified later.
+  let bvn: Awaited<ReturnType<typeof checkBvn>> | null = null;
+  let bvnNote: string | null = null;
+  if (b.bvn) {
+    try {
+      bvn = await checkBvn(b.bvn, b.firstName, b.lastName, null);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 503) throw e;
+      bvnNote = e.message;
+    }
+  }
   const fid = id("frm");
   const at = now();
-  run(
-    `INSERT INTO farmers(id, first_name, last_name, phone, gender, birth_year, bvn, bvn_verified, nin, hub, trained, cooperative, language, consent_at, created_by, created_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    fid,
-    b.firstName,
-    b.lastName,
-    b.phone,
-    b.gender ?? null,
-    b.birthYear ?? null,
-    b.bvn ?? null,
-    bvn?.verified ?? false,
-    b.nin ?? null,
-    b.hub ?? null,
-    b.trained ?? false,
-    b.cooperative ?? null,
-    b.language ?? "en",
-    at,
-    user.id,
-    at,
-  );
-  logEvent("farmer", fid, "REGISTERED", `${b.firstName} ${b.lastName} registered${b.hub ? ` at ${b.hub}` : ""}; consent recorded.`, user.id, { bvn: bvn?.verified ?? null });
-  sendSms(b.phone, `Welcome to SkyScore by Ecobank, ${b.firstName}! Your agent ${user.name} registered you. We never ask for your PIN.`, "INFO");
-  return c.json({ farmer: farmerDto(getFarmer(fid)), bvn }, 201);
+  await tx(async () => {
+    await run(
+      `INSERT INTO farmers(id, first_name, last_name, phone, gender, birth_year, bvn_hash, bvn_last4, bvn_verified, bvn_checked_at, bvn_provider,
+         nin_last4, hub, trained, cooperative, language, account_no, consent_at, created_by, created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      fid,
+      b.firstName,
+      b.lastName,
+      b.phone,
+      b.gender ?? null,
+      b.birthYear ?? null,
+      bvn?.verified ? bvn.hash : null,
+      bvn?.verified ? bvn.last4 : null,
+      bvn?.verified ?? false,
+      bvn ? at : null,
+      bvn?.provider ?? null,
+      b.nin ? b.nin.slice(-4) : null,
+      b.hub ?? null,
+      b.trained ?? false,
+      b.cooperative ?? null,
+      b.language ?? "en",
+      b.accountNo ?? null,
+      at,
+      user.id,
+      at,
+    );
+    await logEvent("farmer", fid, "REGISTERED", `${b.firstName} ${b.lastName} registered${b.hub ? ` at ${b.hub}` : ""}; consent recorded.`, user.id, { bvn: bvn?.verified ?? null });
+    await sendSms(b.phone, `Welcome to SkyScore by Ecobank, ${b.firstName}! Your agent ${user.name} registered you. We never ask for your PIN.`, "INFO");
+  });
+  const farmer = await getFarmer(fid);
+  const bvnResult = bvn
+    ? { verified: bvn.verified, nameMatch: bvn.nameMatch, provider: bvn.provider, message: bvn.message }
+    : bvnNote
+      ? { verified: false, nameMatch: false, provider: null, message: bvnNote }
+      : null;
+  return c.json({ farmer: farmerDto(farmer), bvn: bvnResult }, 201);
 });
 
-farmerRoutes.get("/:id", (c) => {
-  const f = getFarmer(c.req.param("id"));
+farmerRoutes.get("/:id", async (c) => {
+  const f = await getFarmer(c.req.param("id"));
+  const [farms, apps, loans, sms] = await Promise.all([
+    all<FarmRow>("SELECT * FROM farms WHERE farmer_id = ? ORDER BY created_at", f.id),
+    all<ApplicationRow>("SELECT * FROM applications WHERE farmer_id = ? ORDER BY created_at DESC", f.id),
+    all<LoanRow>("SELECT * FROM loans WHERE farmer_id = ? ORDER BY created_at DESC", f.id),
+    smsFor(f.phone, 30),
+  ]);
   return c.json({
     ...farmerDto(f),
-    account: core.forOwner("farmer", f.id) ?? null,
-    farms: all<FarmRow>("SELECT * FROM farms WHERE farmer_id = ? ORDER BY created_at", f.id).map(farmDto),
-    applications: all<ApplicationRow>("SELECT * FROM applications WHERE farmer_id = ? ORDER BY created_at DESC", f.id).map((a) => applicationDto(a)),
-    loans: all<LoanRow>("SELECT * FROM loans WHERE farmer_id = ? ORDER BY created_at DESC", f.id).map((l) => loanDto(l)),
-    sms: smsFor(f.phone, 30),
-    ussdPinSet: !!one("SELECT 1 FROM farmers WHERE id = ? AND ussd_pin_hash IS NOT NULL", f.id),
+    farms: await farmDtos(farms),
+    applications: await applicationDtos(apps),
+    loans: await loanDtos(loans),
+    sms,
   });
 });
 
 farmerRoutes.post("/:id/verify-bvn", async (c) => {
-  const f = getFarmer(c.req.param("id"));
-  const { bvn = f.bvn ?? undefined } = await body(c, BvnSchema);
-  if (!bvn) throw new ApiError(422, "Enter the farmer's 11-digit BVN.");
-  if (one("SELECT 1 FROM farmers WHERE bvn = ? AND id <> ?", bvn, f.id)) throw conflict("This BVN is already registered to another farmer.");
-  const r = verifyBvn(bvn, f.first_name, f.last_name);
-  run("UPDATE farmers SET bvn = ?, bvn_verified = ? WHERE id = ?", bvn, r.verified, f.id);
-  logEvent("farmer", f.id, r.verified ? "BVN_VERIFIED" : "BVN_FAILED", r.message, c.get("user").id);
-  return c.json({ ...r, farmer: farmerDto(getFarmer(f.id)) });
+  const f = await getFarmer(c.req.param("id"));
+  const { bvn } = await body(c, BvnSchema);
+  const r = await checkBvn(bvn, f.first_name, f.last_name, f.id);
+  await run(
+    "UPDATE farmers SET bvn_hash = ?, bvn_last4 = ?, bvn_verified = ?, bvn_checked_at = ?, bvn_provider = ? WHERE id = ?",
+    r.verified ? r.hash : f.bvn_hash,
+    r.verified ? r.last4 : f.bvn_last4,
+    r.verified || f.bvn_verified,
+    now(),
+    r.provider,
+    f.id,
+  );
+  await logEvent("farmer", f.id, r.verified ? "BVN_VERIFIED" : "BVN_FAILED", r.message, c.get("user").id);
+  return c.json({ verified: r.verified, nameMatch: r.nameMatch, provider: r.provider, message: r.message, farmer: farmerDto(await getFarmer(f.id)) });
 });
 
 farmerRoutes.post("/:id/ussd-pin", async (c) => {
-  const f = getFarmer(c.req.param("id"));
+  const f = await getFarmer(c.req.param("id"));
   const { pin } = await body(c, UssdPinSchema);
-  setUssdPin(f.id, pin);
-  logEvent("farmer", f.id, "USSD_PIN_SET", "USSD PIN set by the farmer at the agent's phone.", c.get("user").id);
+  await setUssdPin(f.id, pin);
+  await logEvent("farmer", f.id, "USSD_PIN_SET", "USSD PIN set by the farmer at the agent's phone.", c.get("user").id);
   return c.json({ ok: true });
 });
 
-/* ── Farms ─────────────────────────────────────────────────────────────── */
+farmerRoutes.post("/:id/sms", async (c) => {
+  const f = await getFarmer(c.req.param("id"));
+  const { on } = await body(c, SmsSwitchSchema);
+  await run("UPDATE farmers SET sms_ok = ? WHERE id = ?", on, f.id);
+  await logEvent("farmer", f.id, on ? "SMS_ON" : "SMS_OFF", `SMS switched ${on ? "on" : "off"} at the farmer's request.`, c.get("user").id);
+  return c.json({ farmer: farmerDto(await getFarmer(f.id)) });
+});
+
+/* ── Fields ────────────────────────────────────────────────────────────── */
 
 export const farmRoutes = new Hono<AppEnv>();
 farmRoutes.use("*", requireAuth("agent", "officer"));
 
-farmRoutes.get("/", (c) => {
+farmRoutes.get("/", async (c) => {
   const farmerId = c.req.query("farmerId");
   const rows = farmerId
-    ? all<FarmRow>("SELECT * FROM farms WHERE farmer_id = ? ORDER BY created_at DESC", farmerId)
-    : all<FarmRow>("SELECT * FROM farms ORDER BY created_at DESC LIMIT ?", intParam(c.req.query("limit"), 1, 500, 200));
-  return c.json(rows.map(farmDto));
+    ? await all<FarmRow>("SELECT * FROM farms WHERE farmer_id = ? ORDER BY created_at DESC", farmerId)
+    : await all<FarmRow>("SELECT * FROM farms ORDER BY created_at DESC LIMIT ?", intParam(c.req.query("limit"), 1, 500, 200));
+  return c.json(await farmDtos(rows));
 });
 
-/** A field already registered under this boundary or overlapping it can't back a second loan. */
-function overlapping(polygon: Polygon) {
+/** A field already registered under this boundary, or overlapping it, can't back a second loan. */
+async function overlapping(polygon: Polygon) {
   const [x0, y0, x1, y1] = bbox(polygon);
   const c0 = centroid(polygon);
-  const near = all<FarmRow>("SELECT * FROM farms WHERE lng BETWEEN ? AND ? AND lat BETWEEN ? AND ?", x0 - 0.01, x1 + 0.01, y0 - 0.01, y1 + 0.01);
+  const near = await all<FarmRow>("SELECT * FROM farms WHERE lng BETWEEN ? AND ? AND lat BETWEEN ? AND ?", x0 - 0.01, x1 + 0.01, y0 - 0.01, y1 + 0.01);
   return near.find((f) => {
-    const p = JSON.parse(f.polygon) as Polygon;
+    const p = json<Polygon>(f.polygon)!;
     return f.polygon_key === polygonKey(polygon) || pointInPolygon(c0, p) || pointInPolygon([f.lng, f.lat], polygon);
   });
 }
@@ -145,22 +204,20 @@ function overlapping(polygon: Polygon) {
 farmRoutes.post("/", async (c) => {
   const b = await body(c, FarmCreateSchema);
   const user = c.get("user");
-  const farmer = getFarmer(b.farmerId);
+  const farmer = await getFarmer(b.farmerId);
   const polygon = b.polygon as Polygon;
-  const clash = overlapping(polygon);
+  const clash = await overlapping(polygon);
   if (clash) {
-    const owner = clash.farmer_id ? one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", clash.farmer_id) : undefined;
-    const who = owner?.id === farmer.id ? "this farmer" : "another farmer";
+    const who = clash.farmer_id === farmer.id ? "this farmer" : "another farmer";
     throw conflict(`This boundary overlaps "${clash.name}", already registered to ${who}. One field can back only one loan.`);
   }
   const crop = b.crop as CropKey;
   const [lng, lat] = centroid(polygon);
   const fid = id("farm");
-  const snap = snapshots.forPolygon(polygon);
   const name = b.name || `${farmer.first_name}'s ${getPolicy().crops[crop].label.toLowerCase()} field`;
-  run(
-    `INSERT INTO farms(id, farmer_id, name, polygon, polygon_key, area_ha, lng, lat, crop, planting_month, tenure, place, state, map_method, mapped_by, snapshot_key, created_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  await run(
+    `INSERT INTO farms(id, farmer_id, name, polygon, polygon_key, area_ha, lng, lat, crop, planting_month, tenure, place, state, map_method, mapped_by, created_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     fid,
     farmer.id,
     name,
@@ -172,31 +229,30 @@ farmRoutes.post("/", async (c) => {
     crop,
     b.plantingMonth ?? null,
     b.tenure ?? null,
-    b.place ?? snap?.place ?? null,
-    b.state ?? snap?.state ?? null,
+    b.place ?? null,
+    b.state ?? null,
     b.mapMethod ?? null,
     user.id,
-    snap?.key ?? null,
     now(),
   );
-  // Start reading the satellite history straight away so the score is ready when the farmer applies.
+  // On a long-running server, start reading the history now so the score is ready when the farmer applies.
   // (Serverless instances can't work after responding: the application request does the reading instead.)
-  const job = config.serverless ? null : startAnalysis({ polygon, farmId: fid });
-  if (job) run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, fid);
-  logEvent("farm", fid, "MAPPED", `${name} mapped (${round(areaHa(polygon), 2)} ha, ${b.mapMethod ?? "map"}).`, user.id);
-  return c.json({ farm: farmDto(getFarm(fid)), jobId: job?.id ?? null, analysisId: job?.analysisId ?? null }, 201);
+  const job = config.serverless ? null : await startAnalysis({ polygon, farmId: fid });
+  if (job) await run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, fid);
+  await logEvent("farm", fid, "MAPPED", `${name} mapped (${round(areaHa(polygon), 2)} ha, ${b.mapMethod ?? "map"}).`, user.id);
+  return c.json({ farm: await farmDto(await getFarm(fid)), jobId: job?.id ?? null, analysisId: job?.analysisId ?? null }, 201);
 });
 
-farmRoutes.get("/:id", (c) => c.json(farmDto(getFarm(c.req.param("id")))));
+farmRoutes.get("/:id", async (c) => c.json(await farmDto(await getFarm(c.req.param("id")))));
 
 /** The field's satellite story, scored for its own farmer (as at the season's decision date by default). */
-farmRoutes.get("/:id/analysis", (c) => {
-  const farm = getFarm(c.req.param("id"));
-  if (!farm.analysis_id) throw new ApiError(404, "This farm hasn't been analysed yet.");
-  const farmer = farm.farmer_id ? one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", farm.farmer_id) : undefined;
-  const app = one<ApplicationRow>("SELECT * FROM applications WHERE farm_id = ? ORDER BY created_at DESC LIMIT 1", farm.id);
+farmRoutes.get("/:id/analysis", async (c) => {
+  const farm = await getFarm(c.req.param("id"));
+  if (!farm.analysis_id) throw new ApiError(404, "This field hasn't been analysed yet.");
+  const farmer = await one<FarmerRow>("SELECT * FROM farmers WHERE id = ?", farm.farmer_id);
+  const app = await one<ApplicationRow>("SELECT * FROM applications WHERE farm_id = ? ORDER BY created_at DESC LIMIT 1", farm.id);
   const asOfQ = c.req.query("asOf");
-  const dto = analysisDto(farm.analysis_id, {
+  const dto = await analysisDto(farm.analysis_id, {
     farmer: farmer ? farmerProfile(farmer) : undefined,
     asOf: asOfQ && /^\d{4}-\d{2}-\d{2}$/.test(asOfQ) ? asOfQ : app ? decisionDate(app.season_year) : undefined,
     crop: farm.crop,
@@ -208,10 +264,10 @@ farmRoutes.get("/:id/analysis", (c) => {
 });
 
 farmRoutes.post("/:id/analyse", async (c) => {
-  const farm = getFarm(c.req.param("id"));
+  const farm = await getFarm(c.req.param("id"));
   const fresh = c.req.query("fresh") === "1";
-  const job = startAnalysis({ polygon: JSON.parse(farm.polygon), farmId: farm.id, fresh, paced: !config.serverless });
-  run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, farm.id);
+  const job = await startAnalysis({ polygon: json<Polygon>(farm.polygon)!, farmId: farm.id, fresh, paced: !config.serverless });
+  await run("UPDATE farms SET analysis_id = ? WHERE id = ?", job.analysisId, farm.id);
   if (config.serverless) await job.finished;
   return c.json({ jobId: job.id, analysisId: job.analysisId, status: job.status }, config.serverless ? 200 : 202);
 });

@@ -25,7 +25,6 @@ function topClass(classes: Record<string, number>): string {
   return top ? `${top[0]} (${Math.round(top[1] * 100)}%)` : "non-cropland";
 }
 
-/** Compute the SkyScore: six explainable factors, a band, and a recommendation. */
 /**
  * History gate: does this field's record of farmed seasons support an automatic approval?
  * `evaluable` holds the readable completed seasons, newest first. Returns why an officer should look, or null.
@@ -34,13 +33,12 @@ export function historyGate(evaluable: SeasonResult[], policy: Policy): string |
   const h = policy.score.historyGate;
   const farmed = evaluable.filter((s) => s.label === "CULTIVATED").length;
   if (!evaluable.length) return null;
-  // TODO(human): decide when a farming record is too thin or too broken to approve without an officer.
-  // Working default: at least `minCultivated` clearly farmed seasons AND at least `minShare` of the readable ones.
-  // `evaluable` is newest first (evaluable[0] = last season); each season has `label`, `evidence` (0–1) and `year`.
+  // Automatic approval needs `minCultivated` clearly farmed seasons and at least `minShare` of the readable ones.
   if (farmed >= h.minCultivated && farmed / evaluable.length >= h.minShare) return null;
   return `Clearly farmed in only ${farmed} of ${evaluable.length} readable seasons: an officer should confirm the field is farmed now.`;
 }
 
+/** Compute the SkyScore: six explainable factors, a band, and a recommendation. */
 export function computeScore({ seasons, landCover, farmer, policy }: ScoreInput): ScoreResult {
   const W = policy.score.weights;
   const strengths: string[] = [];
