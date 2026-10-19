@@ -21,6 +21,9 @@ const TYPES: Record<string, string> = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  // The Flutter field app's renderer; browsers only compile WebAssembly served with this type.
+  ".wasm": "application/wasm",
   ".txt": "text/plain; charset=utf-8",
   ".webmanifest": "application/manifest+json",
   ".apk": "application/vnd.android.package-archive",
