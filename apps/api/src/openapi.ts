@@ -87,6 +87,14 @@ export const OPS: Op[] = [
     description: "Public explorer results are scored for a typical applicant (BVN-verified, trained, member of a verified collective, first loan).",
   },
   {
+    method: "get",
+    path: "/api/v1/analyses/:id/land",
+    tag: "Satellite",
+    summary: "Land check of an analysed plot: land use each year, building, floods and competing claims",
+    description:
+      "For land-backed lending (SME, mortgage, construction). Reads the plot's yearly Impact Observatory land-cover maps (2017 on), its season record (farming and standing water) and the share of it inside fields already registered. It reports evidence for an officer; it makes no decision.",
+  },
+  {
     method: "post",
     path: "/api/v1/analyses/stream",
     tag: "Satellite",

@@ -60,6 +60,8 @@ export interface LandCover {
   worldCoverClasses: Record<string, number>;
   /** Impact Observatory annual land cover: share classed as crops per year. */
   ioCropShareByYear: Record<string, number>;
+  /** Impact Observatory annual land cover: share of every class per year (absent in bundles read before 29 Oct 2026). */
+  ioClassesByYear?: Record<string, Record<string, number>>;
 }
 
 export interface RainfallMonth {

@@ -260,19 +260,39 @@ export async function worldCover(http: Http, field: Polygon) {
   return { share: round(shares.get(40) ?? 0, 3), classes };
 }
 
-/** Impact Observatory annual land cover: share classed as crops (class 5) per year. */
-export async function ioCrops(http: Http, field: Polygon): Promise<Record<string, number>> {
+const IO_LULC: Record<number, string> = {
+  1: "Water",
+  2: "Trees",
+  4: "Flooded vegetation",
+  5: "Crops",
+  7: "Built area",
+  8: "Bare ground",
+  9: "Snow and ice",
+  10: "Clouds",
+  11: "Rangeland",
+};
+
+/** Impact Observatory annual land cover, per year: the share classed as crops (class 5) and the share of every class. */
+export async function ioLandUse(http: Http, field: Polygon) {
   const items = await stacSearch(http, "io-lulc-annual-v02", field, "2017-01-01", "2024-12-31");
-  const out: Record<string, number> = {};
+  const crops: Record<string, number> = {};
+  const classes: Record<string, Record<string, number>> = {};
   await Promise.all(
     items.map(async (it) => {
       const year = it.date.slice(0, 4);
-      if (out[year] !== undefined) return;
+      if (classes[year] !== undefined) return;
+      classes[year] = {};
       const shares = await categorical(http, "io-lulc-annual-v02", it.id, "data", field);
-      out[year] = round(shares.get(5) ?? 0, 3);
+      crops[year] = round(shares.get(5) ?? 0, 3);
+      for (const [k, v] of shares) if (IO_LULC[k]) classes[year][IO_LULC[k]] = round(v, 3);
     }),
   );
-  return out;
+  return { crops, classes };
+}
+
+/** Impact Observatory annual land cover: share classed as crops (class 5) per year. */
+export async function ioCrops(http: Http, field: Polygon): Promise<Record<string, number>> {
+  return (await ioLandUse(http, field)).crops;
 }
 
 /** Acquisition date encoded in a Sentinel-2 item id (…_MSIL2A_20241028T095121_…). */

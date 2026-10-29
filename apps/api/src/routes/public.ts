@@ -8,6 +8,7 @@ import { TYPICAL_FARMER, analysisDto, getJob, offersByCrop, startAnalysis, type 
 import type { AppEnv } from "../auth.ts";
 import { config } from "../config.ts";
 import { businessDate, one } from "../db.ts";
+import { landReport } from "../land.ts";
 import { getPolicy } from "../policy.ts";
 import { publicStats } from "../portfolio.ts";
 import { sceneImage } from "../satellite.ts";
@@ -107,6 +108,13 @@ publicRoutes.get("/analyses/:id", async (c) => {
   });
   if (!dto) throw notFound("Analysis");
   return c.json({ ...dto, profile: "TYPICAL_APPLICANT" });
+});
+
+/** Land check of an analysed plot, for land-backed lending: land use each year, building, floods, competing claims. */
+publicRoutes.get("/analyses/:id/land", async (c) => {
+  const report = await landReport(c.req.param("id"));
+  if (!report) throw notFound("Analysis");
+  return c.json(report);
 });
 
 publicRoutes.get("/jobs/:id", (c) => {

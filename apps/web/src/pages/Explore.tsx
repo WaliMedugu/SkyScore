@@ -1,16 +1,20 @@
-// Public field explorer: draw any field and watch eight years of satellite evidence stream in.
+// Public field explorer: draw any field and watch eight years of satellite evidence stream in. The land check mode
+// (/explore?mode=land) reads the same evidence for land-backed lending: land use each year, building, floods, claims.
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router";
-import type { Polygon } from "@skyscore/engine";
+import { Link, useSearchParams } from "react-router";
+import { polygonFrom, type LandReport, type Polygon } from "@skyscore/engine";
 import { api } from "../lib/api";
 import { ha, naira, pct, words } from "../lib/format";
 import { useAnalysisJob } from "../lib/stream";
 import type { Meta } from "../lib/types";
 import { TopBar, useToast } from "../components/chrome";
+import { LandFlags, LandUseBars } from "../components/land";
 import { MapView, type MapShape } from "../components/MapView";
 import { FactorBars, HistoryChart, ScoreDial, SeasonChips, Timelapse } from "../components/science";
 import { useSession } from "../lib/session";
+
+type Mode = "farm" | "land";
 
 const STAGES: Record<string, string> = {
   search: "Searching the archive",
@@ -30,10 +34,19 @@ export function Explore() {
   const [drawing, setDrawing] = useState(false);
   const [polygon, setPolygon] = useState<Polygon | null>(null);
   const [crop, setCrop] = useState<string>("");
+  const [params, setParams] = useSearchParams();
+  const mode: Mode = params.get("mode") === "land" ? "land" : "farm";
+  const setMode = (m: Mode) => setParams(m === "land" ? { mode: "land" } : {}, { replace: true });
 
   // The stream ends with the scored analysis and an offer for every crop, so switching crops needs no request.
   const result = state.result;
   const offer = result ? (result.offers?.[crop] ?? result.offer) : null;
+  const land = useQuery({
+    queryKey: ["land", result?.id],
+    queryFn: () => api<LandReport & { analysisId: string }>(`/analyses/${result!.id}/land`),
+    enabled: mode === "land" && !!result?.ready,
+    staleTime: Infinity,
+  });
 
   const run = (p: Polygon) => {
     setPolygon(p);
@@ -42,6 +55,14 @@ export function Explore() {
     void start(p, { crop: "maize" });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  // A link can carry the plot (?plot=lng,lat;lng,lat;…), so a demo opens straight on a field read in the last week.
+  useEffect(() => {
+    const pts = (params.get("plot") ?? "").split(";").map((p) => p.split(",").map(Number));
+    if (pts.length >= 3 && pts.every((p) => p.length === 2 && p.every(Number.isFinite))) run(polygonFrom(pts as [number, number][]));
+    // Only on arrival: drawing a new field later must not be overridden by the link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (state.status === "error" && state.error) toast(state.error, true);
@@ -57,6 +78,7 @@ export function Explore() {
   const clearAll = () => {
     reset();
     setPolygon(null);
+    if (params.has("plot")) setMode(mode);
   };
 
   return (
@@ -86,16 +108,39 @@ export function Explore() {
           {state.status === "idle" && !drawing && (
             <>
               <div className="pad-lg stack gap-16" style={{ borderBottom: "1px solid var(--rule)" }}>
-                <span className="label sq">Field explorer</span>
-                <h1 className="display d-md">Is this a farm? Ask the satellites.</h1>
-                <p className="muted">Draw any field in Nigeria. SkyScore reads every satellite photo of it since 2018 and scores it the way the bank would.</p>
+                <div className="row gap-8" role="tablist" aria-label="What to check">
+                  <button role="tab" aria-selected={mode === "farm"} className={`btn small ${mode === "farm" ? "" : "ghost"}`} onClick={() => setMode("farm")}>
+                    Farm loan
+                  </button>
+                  <button role="tab" aria-selected={mode === "land"} className={`btn small ${mode === "land" ? "" : "ghost"}`} onClick={() => setMode("land")}>
+                    Land check
+                  </button>
+                </div>
+                {mode === "farm" ? (
+                  <>
+                    <h1 className="display d-md">Is this a farm? Ask the satellites.</h1>
+                    <p className="muted">Draw any field in Nigeria. SkyScore reads every satellite photo of it since 2018 and scores it the way the bank would.</p>
+                  </>
+                ) : (
+                  <>
+                    <h1 className="display d-md">What has this land been used for?</h1>
+                    <p className="muted">
+                      Draw any plot in Nigeria. SkyScore reads its land-cover maps for every year since 2017 and every satellite photo since 2018: building, farming, flooding, and whether it
+                      overlaps a field someone has already registered.
+                    </p>
+                  </>
+                )}
                 <button className="btn lime" onClick={() => setDrawing(true)}>
-                  Draw a field on the map <span className="arrow">→</span>
+                  {mode === "farm" ? "Draw a field on the map" : "Draw a plot on the map"} <span className="arrow">→</span>
                 </button>
               </div>
               <div className="pad-lg stack gap-8">
                 <span className="label faint">Try it on</span>
-                <p className="muted" style={{ fontSize: 14 }}>A field you know is farmed every year, then a patch of town or bush: land that has never been farmed is caught as a ghost farm.</p>
+                <p className="muted" style={{ fontSize: 14 }}>
+                  {mode === "farm"
+                    ? "A field you know is farmed every year, then a patch of town or bush: land that has never been farmed is caught as a ghost farm."
+                    : "A plot in a growing town, then one near a river: the check shows when building started and which rainy seasons left standing water."}
+                </p>
               </div>
             </>
           )}
@@ -140,7 +185,7 @@ export function Explore() {
                 )}
                 {state.status === "error" && <p className="err">{state.error}</p>}
               </div>
-              {result?.ready && (
+              {result?.ready && mode === "farm" && (
                 <div className="pad-lg stack gap-16" style={{ borderBottom: "1px solid var(--rule)", alignItems: "center" }}>
                   <ScoreDial score={result.score.score} band={result.score.band} decision={result.score.decision} ghost={result.score.ghost} />
                   <p className="center lead" style={{ maxWidth: 360 }}>
@@ -148,11 +193,29 @@ export function Explore() {
                   </p>
                 </div>
               )}
+              {result?.ready && mode === "land" && (
+                <div className="pad-lg stack gap-16" style={{ borderBottom: "1px solid var(--rule)" }}>
+                  <span className="label sq">Land check · {ha(result.areaHa)}</span>
+                  {land.data ? (
+                    <>
+                      <p className="lead">{land.data.headline}</p>
+                      <LandFlags flags={land.data.flags} />
+                      <p className="faint" style={{ fontSize: 12 }}>
+                        Evidence for an officer, not a decision. Satellites show how land is used, not who owns it.
+                      </p>
+                    </>
+                  ) : land.isError ? (
+                    <p className="err">The land check didn't load. Try again.</p>
+                  ) : (
+                    <div className="loading-bar" />
+                  )}
+                </div>
+              )}
               <div className="pad row gap-8 wrap">
                 <button className="btn ghost small" onClick={clearAll}>
-                  Try another field
+                  {mode === "farm" ? "Try another field" : "Check another plot"}
                 </button>
-                {result?.ready && user && (user.role === "agent" || user.role === "officer" || user.role === "admin") && (
+                {result?.ready && mode === "farm" && user && (user.role === "agent" || user.role === "officer" || user.role === "admin") && (
                   <Link className="btn small" to="/console/farmers/new">
                     Register this farm <span className="arrow">→</span>
                   </Link>
@@ -183,8 +246,21 @@ export function Explore() {
         </section>
       )}
 
+      {result?.ready && mode === "land" && (
+        <section className="ruled">
+          <div className="pad-lg stack gap-16">
+            <div className="row between wrap gap-12">
+              <span className="label sq">Land use each year · share of the plot</span>
+              <span className="label faint">Impact Observatory land cover, 10 m</span>
+            </div>
+            {land.data ? <LandUseBars years={land.data.years} /> : <div className="loading-bar" />}
+          </div>
+        </section>
+      )}
+
       {result?.ready && (
         <>
+          {mode === "farm" && (
           <section className="ruled cols-3">
             <div className="pad-lg stack gap-16">
               <span className="label sq">Why this score</span>
@@ -268,10 +344,11 @@ export function Explore() {
               )}
             </div>
           </section>
+          )}
 
           <section className="ruled">
             <div className="pad-lg stack gap-16">
-              <span className="label sq">The field from space, dry season and rainy season each year</span>
+              <span className="label sq">{mode === "farm" ? "The field" : "The plot"} from space, dry season and rainy season each year</span>
               <Timelapse frames={result.frames} columns={6} />
             </div>
           </section>

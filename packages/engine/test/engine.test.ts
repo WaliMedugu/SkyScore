@@ -21,6 +21,7 @@ import {
   polygonFrom,
   repayment,
   validateFarmPolygon,
+  landCheck,
   voucherCode,
   voucherRedeemed,
   accounts,
@@ -337,5 +338,41 @@ describe("loan lifecycle and ledger", () => {
   });
   it("makes readable voucher codes", () => {
     expect(voucherCode()).toMatch(/^SKY-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/);
+  });
+});
+
+describe("land check", () => {
+  const town = (built: number[]) =>
+    Object.fromEntries(built.map((b, i) => [String(2017 + i), { "Built area": b, Rangeland: round2(1 - b) }]));
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+
+  it("dates built-up land from the first year it stayed built", () => {
+    const bundle = bundleFrom(builtProfile, { years: YEARS, landCover: { ioClassesByYear: town([0.1, 0.35, 0.2, 0.4, 0.6, 0.7, 0.8]) } });
+    const r = landCheck({ bundle, seasons: analyzeSeasons(bundle, P, { asOf: AS_OF }), overlapShare: 0 });
+    expect(r.builtSince).toBe(2020);
+    expect(r.now).toBe("Built area");
+    expect(r.headline).toBe("Built-up land since 2020, no flooding seen, no competing claims.");
+    expect(r.flags.find((f) => f.kind === "overlap")?.level).toBe("good");
+  });
+
+  it("reports building going up, floods and competing claims", () => {
+    const bundle = bundleFrom(cropProfile, { years: YEARS, flood: "2023-08-21", landCover: { ioClassesByYear: town([0.05, 0.05, 0.1, 0.1, 0.15, 0.2, 0.25]) } });
+    const r = landCheck({ bundle, seasons: analyzeSeasons(bundle, P, { asOf: AS_OF }), overlapShare: 0.42 });
+    expect(r.builtSince).toBeNull();
+    expect(r.flags.map((f) => f.kind)).toEqual(["building", "farmed", "flood", "overlap"]);
+    expect(r.floodYears).toEqual([2023]);
+    expect(r.flags.find((f) => f.kind === "overlap")).toMatchObject({ level: "warn", text: "42% of this plot lies inside a field already registered to a farmer." });
+    expect(r.headline).toBe("Land being built on since 2017, standing water in 1 rainy season, overlaps a registered field.");
+  });
+
+  it("calls a farmed plot farmland and says when the maps are missing", () => {
+    // An archive gap: years with no classes are dropped, and the season record still tells the story.
+    const farm = bundleFrom(cropProfile, { years: YEARS, landCover: { ioClassesByYear: { "2022": {}, "2023": {} } } });
+    const r = landCheck({ bundle: farm, seasons: analyzeSeasons(farm, P, { asOf: AS_OF }) });
+    expect(r.years).toEqual([]);
+    expect(r.flags[0].kind).toBe("nodata");
+    expect(r.overlapShare).toBeNull();
+    expect(r.headline).toBe(`Farmland, farmed in ${r.farmedSeasons} of ${r.readableSeasons} seasons, no flooding seen.`);
+    expect(r.farmedSeasons).toBeGreaterThan(4);
   });
 });

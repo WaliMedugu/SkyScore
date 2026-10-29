@@ -2,7 +2,7 @@
 import type { NeighbourPeak, OpticalObs, Polygon, RadarObs, SatelliteBundle } from "@skyscore/engine";
 import { DEFAULT_POLICY, areaHa, bbox, boxAround, bboxPolygon, centroid, round, usableOptical } from "@skyscore/engine";
 import type { Http } from "./http.ts";
-import { ioCrops, neighbourPeak, s1Reading, s2Reading, selectScenes, stacSearch, worldCover, type SceneRef } from "./pc.ts";
+import { ioLandUse, neighbourPeak, s1Reading, s2Reading, selectScenes, stacSearch, worldCover, type SceneRef } from "./pc.ts";
 import { rainfall } from "./power.ts";
 
 export type Stage = "search" | "optical" | "radar" | "neighbours" | "landcover" | "rainfall" | "done";
@@ -147,7 +147,7 @@ export async function buildBundle(http: Http, polygon: Polygon, o: BundleOptions
   emit({ stage: "landcover", done: 0, total: 2, message: "Checking land-cover maps…" });
   const [wc, io] = await Promise.all([
     worldCover(http, field).catch(() => ({ share: null as number | null, classes: {} as Record<string, number> })),
-    ioCrops(http, field).catch(() => ({}) as Record<string, number>),
+    ioLandUse(http, field).catch(() => ({ crops: {} as Record<string, number>, classes: {} as Record<string, Record<string, number>> })),
   ]);
   emit({ stage: "landcover", done: 2, total: 2, message: "Land-cover maps read" });
 
@@ -163,7 +163,7 @@ export async function buildBundle(http: Http, polygon: Polygon, o: BundleOptions
     optical: optical.sort((a, b) => a.date.localeCompare(b.date)),
     radar: radar.sort((a, b) => a.date.localeCompare(b.date)),
     neighbours: neighbours.sort((a, b) => a.season - b.season),
-    landCover: { worldCoverCropShare: wc.share, worldCoverClasses: wc.classes, ioCropShareByYear: io },
+    landCover: { worldCoverCropShare: wc.share, worldCoverClasses: wc.classes, ioCropShareByYear: io.crops, ioClassesByYear: io.classes },
     rainfall: rain,
     scenesFound: s2All.length,
     fetchedAt: new Date().toISOString(),
