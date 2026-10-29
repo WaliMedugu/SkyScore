@@ -39,7 +39,8 @@ class SkyScoreApp extends StatelessWidget {
 Widget _firstScreen(AppSession s) {
   final me = s.me;
   if (s.phase == Phase.ready && me != null) {
-    return me.mustChangePassword ? const ChangePasswordScreen(forced: true) : Shell(key: ValueKey(me.id), me: me);
+    // Built-in accounts keep their set password, so the forced change is skipped for them.
+    return me.mustChangePassword && !quickStart ? const ChangePasswordScreen(forced: true) : Shell(key: ValueKey(me.id), me: me);
   }
   return switch (s.phase) {
     Phase.loading => const SplashScreen(message: 'Opening your workspace…'),

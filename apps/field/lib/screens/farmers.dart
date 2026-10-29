@@ -11,6 +11,7 @@ import 'analysis.dart';
 import 'apply.dart';
 import 'loan.dart';
 import 'result.dart';
+import 'site_visit.dart';
 
 const _attention = {'WATCH', 'STRESS', 'FLOOD'};
 
@@ -372,6 +373,13 @@ class _FarmCard extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         if (app != null) SkStatusChip(app['status'] as String?) else const SkStatusChip(null, text: 'Not scored'),
+        const SizedBox(width: 8),
+        SkRoundButton(
+          icon: Icons.where_to_vote_outlined,
+          tooltip: 'Confirm on site',
+          size: 40,
+          onTap: () => onOpen(SiteVisitScreen(farm: farm, farmerName: '${farmer['name'] ?? ''}')),
+        ),
       ]),
     );
   }

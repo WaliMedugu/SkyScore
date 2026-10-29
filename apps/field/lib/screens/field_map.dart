@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
@@ -125,12 +126,12 @@ class _FieldMapScreenState extends State<FieldMapScreen> {
     });
     try {
       await _ensureLocation();
-      _gps = Geolocator.getPositionStream(locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 4)).listen(
+      _gps = Geolocator.getPositionStream(locationSettings: liveGpsSettings()).listen(
         (p) {
           final ll = LatLng(p.latitude, p.longitude);
           setState(() {
             _here = p;
-            if (p.accuracy <= 15) _pts.add(ll);
+            if (p.accuracy <= 50 && (_pts.isEmpty || const Distance().as(LengthUnit.Meter, _pts.last, ll) >= 1)) _pts.add(ll);
           });
           _map.move(ll, math.max(_map.camera.zoom, 17));
         },
@@ -390,4 +391,15 @@ class FieldPreview extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// Fastest GPS the phone allows: every fix, about twice a second, so a walk draws as it happens.
+LocationSettings liveGpsSettings() {
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    return AndroidSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0, intervalDuration: const Duration(milliseconds: 500));
+  }
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+    return AppleSettings(accuracy: LocationAccuracy.bestForNavigation, distanceFilter: 0, activityType: ActivityType.fitness, pauseLocationUpdatesAutomatically: false);
+  }
+  return const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0);
 }
