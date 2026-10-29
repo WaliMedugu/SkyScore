@@ -142,6 +142,7 @@ export function PolicyPage() {
             {num(["score", "ghost", "maxCropShare"], "Ghost: cropland share <", { scale: 100, suffix: "%" })}
             {num(["score", "ghost", "cap"], "Ghost score cap")}
             {num(["score", "landGate", "minCropShare"], "Review if cropland <", { scale: 100, suffix: "%" })}
+            {num(["score", "croplandGate", "minCropShare"], "Review a decline if cropland ≥", { scale: 100, suffix: "%" })}
             {num(["score", "historyGate", "minCultivated"], "Approve needs farmed seasons ≥")}
             {num(["score", "historyGate", "minShare"], "…and share of seasons ≥", { scale: 100, suffix: "%" })}
           </div>

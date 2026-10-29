@@ -39,6 +39,7 @@ export function validatePolicy(p: Policy): string[] {
   if (!(p.lending.graceDays >= 0 && p.lending.graceDays <= 120)) problems.push("Grace period must be 0–120 days.");
   if (!(p.score.ghost.cap >= 0 && p.score.ghost.cap < b.D)) problems.push("The ghost-farm score cap must sit below band D.");
   if (!(p.score.landGate.minCropShare >= 0 && p.score.landGate.minCropShare <= 1)) problems.push("Land-cover gate must be a share between 0 and 1.");
+  if (!(p.score.croplandGate.minCropShare > p.score.ghost.maxCropShare && p.score.croplandGate.minCropShare <= 1)) problems.push("Cropland gate must be a share above the ghost-farm cropland share, and at most 100%.");
   if (!(p.score.historyGate.minCultivated >= 0 && p.score.historyGate.minShare >= 0 && p.score.historyGate.minShare <= 1)) problems.push("History gate needs a season count ≥ 0 and a share between 0 and 1.");
   if (!(p.monitor.greenupFromWeek < p.monitor.greenupByWeek)) problems.push("The green-up check must open before it closes.");
   if (!(p.lending.maxRepaymentShare >= 0.05 && p.lending.maxRepaymentShare <= 1)) problems.push("Repayment may take between 5% and 100% of the harvest's value.");

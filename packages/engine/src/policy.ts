@@ -75,6 +75,11 @@ export interface Policy {
     ghost: { maxCultivatedSeasons: number; maxCropShare: number; cap: number };
     /** Below this land-cover cropland share an application always goes to an officer. */
     landGate: { minCropShare: number };
+    /**
+     * At or above this land-cover cropland share, a field the score would decline for a thin farming record goes to an
+     * officer instead: standing water or cloud can hide a real crop on land the map still shows as farmland.
+     */
+    croplandGate: { minCropShare: number };
     /** Automatic approval needs at least this many clearly farmed seasons, and this share of the readable ones. */
     historyGate: { minCultivated: number; minShare: number };
     bands: Record<Exclude<Band, "E">, number>;
@@ -190,6 +195,7 @@ export const DEFAULT_POLICY: Policy = {
     droughtAnomaly: -0.25,
     ghost: { maxCultivatedSeasons: 1, maxCropShare: 0.25, cap: 15 },
     landGate: { minCropShare: 0.2 },
+    croplandGate: { minCropShare: 0.8 },
     historyGate: { minCultivated: 3, minShare: 0.5 },
     bands: { A: 80, B: 65, C: 50, D: 35 },
   },

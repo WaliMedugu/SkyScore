@@ -170,6 +170,16 @@ export function computeScore({ seasons, landCover, farmer, policy }: ScoreInput)
     decision = "REVIEW";
     concerns.unshift(`Land-cover maps classify this land as ${topClass(landCover.worldCoverClasses)}, not cropland: an agent should confirm the field before approval.`);
   }
+  // The reverse: the map calls the field farmland, but the season record can't confirm a crop. Standing water on a
+  // floodplain or in a paddy, or cloud over the peak, can hide one, so a person decides instead of the score.
+  const hidden =
+    !ghost && decision === "DECLINE" && wc !== null && wc >= policy.score.croplandGate.minCropShare && historyGate(evaluable, policy) !== null;
+  if (hidden) {
+    decision = "REVIEW";
+    concerns.unshift(
+      `Land-cover maps show ${pct(wc)} of this field as cropland, but the satellites could not confirm a crop in most seasons (standing water or cloud can hide one): an agent should check the field before it is declined.`,
+    );
+  }
   // A thin or broken farming record isn't auto-approved, however well the other factors score.
   const thin = !ghost && decision === "APPROVE" ? historyGate(evaluable, policy) : null;
   if (thin) {
@@ -186,7 +196,9 @@ export function computeScore({ seasons, landCover, farmer, policy }: ScoreInput)
 
   const headline = ghost
     ? "No farming history detected — this looks like a ghost farm."
-    : decision === "APPROVE"
+    : hidden
+      ? "Mapped as farmland, but the satellites could not confirm a crop: a loan officer should take a look."
+      : decision === "APPROVE"
       ? `A proven field: farmed ${cultivated.length} of the last ${evaluable.length} seasons.`
       : decision === "REVIEW"
         ? "Some farming history, but a loan officer should take a look."

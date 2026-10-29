@@ -111,7 +111,8 @@ export function buildOffer(inp: OfferInput): Offer {
 
   const limit = Math.min(cap, affordable);
   const limitReason = affordable < cap ? "affordability" : "ladder";
-  const multiplier = L.multipliers[score.band as "A" | "B" | "C"] ?? 0;
+  // A field below band C reaches review only through the cropland gate; an officer who approves it lends as for band C.
+  const multiplier = L.multipliers[score.band as "A" | "B" | "C"] ?? (score.decision === "REVIEW" ? L.multipliers.C : 0);
   const lines = packageFor(policy, crop, companion);
   const perHa = lines.reduce((a, i) => a + i.qtyPerHa * i.unitPrice, 0);
   let financedHa = inp.areaHa * multiplier;

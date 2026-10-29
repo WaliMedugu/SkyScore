@@ -64,6 +64,9 @@ Yes, the way northern farmers actually do it: a legume (cowpea, soybean or groun
 **Can a field back two loans?**
 Not at once. A field with a loan that isn't closed, including one whose inputs haven't been collected yet, can't be financed again until that loan is repaid. A boundary that takes in more than 10% of a registered field is refused at mapping.
 
+**What if the satellites miss a real crop?**
+Then a person decides, not the score. Standing water on a floodplain or in a paddy can hide a crop's green-up from the satellites. When the land-cover map calls at least 80% of a field cropland but the season record can't confirm farming, an application the score would decline goes to a loan officer instead, and an agent checks the field. If the officer approves, the loan is sized like a band C loan. Ghost farms are still declined, because the maps don't call that land cropland (`packages/engine/src/score.ts`).
+
 **What about dry-season irrigated farming?**
 Not yet. The evidence model is calibrated on rain-fed crops, and irrigated plots look different from space. Applications must be planted between April and August; financing dry-season plots needs its own calibration first, rather than being scored on the wrong model.
 

@@ -152,6 +152,26 @@ describe("SkyScore", () => {
     const loose = { ...P, score: { ...P.score, historyGate: { minCultivated: 2, minShare: 0.25 } } };
     expect(historyGate(thin, loose)).toBeNull();
   });
+  it("sends a field the maps call cropland to an officer when the satellites can't confirm a crop", () => {
+    // A floodplain paddy: standing water keeps every photo low, yet WorldCover maps the field as cropland.
+    const underWater = () => 0.1;
+    const run = (worldCoverCropShare: number) =>
+      assess({ bundle: bundleFrom(underWater, { years: YEARS, landCover: { worldCoverCropShare } }), farmer: GOOD_FARMER, policy: P, asOf: AS_OF }).score;
+    const paddy = run(0.97);
+    expect(paddy.ghost).toBe(false);
+    expect(paddy.score).toBeLessThan(P.score.bands.C);
+    expect(paddy.decision).toBe("REVIEW");
+    expect(paddy.concerns[0]).toMatch(/97% of this field as cropland/);
+    // An officer who approves it lends as for band C.
+    const o = buildOffer({ score: paddy, areaHa: 1.2, crop: "rice", seasonYear: 2025, priorOnTimeLoans: 0, policy: P });
+    expect(o.eligible).toBe(true);
+    expect(o.multiplier).toBe(P.lending.multipliers.C);
+    // Below the gate's share the decline stands, and a ghost farm is never rescued.
+    expect(run(0.6).decision).toBe("DECLINE");
+    const ghost = run(0.04);
+    expect(ghost.ghost).toBe(true);
+    expect(ghost.decision).toBe("DECLINE");
+  });
   it("never auto-approves without a verified BVN", () => {
     const a = assess({ bundle: bundleFrom(cropProfile, { years: YEARS }), farmer: { ...GOOD_FARMER, bvnVerified: false }, policy: P, asOf: AS_OF });
     expect(a.score.decision).toBe("REVIEW");

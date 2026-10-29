@@ -52,11 +52,19 @@ An application that would otherwise be approved automatically is sent to a loan 
 
 The officer sees the reason for the referral, the full analysis and the offer, and approves or declines with a note.
 
+One gate works the other way, on an application that would otherwise be declined:
+
+| Gate | Condition | Reason |
+|---|---|---|
+| Cropland | Not a ghost farm, WorldCover cropland at 80% or more (`croplandGate.minCropShare`), and the record fails the history gate | The land-cover map calls the field farmland, but the satellites could not confirm a crop |
+
+Standing water on a floodplain or in a paddy, or a peak season hidden by cloud, can keep a real crop out of the season record while the land-cover map still shows the field as farmland. In calibration, a floodplain rice field near Bida that WorldCover maps as 97% cropland scored 48, because no season showed a clear crop cycle. Such a field goes to an officer, and an agent checks it on the ground before the officer decides. A declined field that the record shows was farmed, or that the map doesn't call cropland, stays declined.
+
 ## Offer sizing
 
 1. The season's crop is chosen on each application, so a field can be rotated (maize one season, soybean the next). A cereal can carry a legume companion (see below).
 2. The crop's input package is priced per hectare from the policy.
-3. The financed area is the field area multiplied by the band multiplier.
+3. The financed area is the field area multiplied by the band multiplier. A field below band C that the cropland gate sent to review is sized with band C's multiplier, so an officer who approves it approves a smaller loan.
 4. The principal is held to the lower of two limits:
    - **the graduation ladder:** ₦500,000 for a first loan, ₦900,000 after one loan repaid on time, ₦1,500,000 after two or more;
    - **affordability:** the total repayable may take at most half (`maxRepaymentShare`) of the harvest's expected value at the price in the month the farmer sells to repay.
