@@ -114,7 +114,9 @@ export function MapView({ shapes = [], onSelect, selected, fit = true, center = 
         dot.addTo(g);
       }
     }
-    const key = shapes.map((s) => s.id).join(",");
+    // Fit when the set of fields or any boundary changes: /explore reuses one id for every field it reads.
+    const key = shapes.map((s) => `${s.id}:${s.polygon.coordinates[0].join(";")}`).join("|");
+    if (!all.length) fittedKey.current = "";
     if (fit && all.length && key !== fittedKey.current) {
       fittedKey.current = key;
       const bounds = L.latLngBounds(all);

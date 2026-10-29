@@ -1,5 +1,5 @@
 // The satellite story: score dial, factor bars, season chips, greenness charts and time-lapse.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { scaleLinear, scaleTime } from "d3-scale";
 import { area, curveMonotoneX, line } from "d3-shape";
 import { frameUrl } from "../lib/api";
@@ -20,6 +20,9 @@ function useWidth<T extends HTMLElement>(initial = 800) {
 }
 
 const T = (d: string) => new Date(`${d.slice(0, 10)}T00:00:00Z`);
+
+/** Radar can read far past its scale (built-up land scatters strongly), so radar marks are clipped to the plot. */
+const usePlotClip = () => `plot-${useId().replace(/[^\w-]/g, "")}`;
 
 /* ── Score ─────────────────────────────────────────────────────────────── */
 
@@ -134,10 +137,16 @@ export function HistoryChart({
   const seasonOf = new Map((seasons ?? []).map((s) => [s.year, s.label]));
   const rv = radar?.length ? scaleLinear().domain([0, 1.2]).range([height - m.b, m.t]) : null;
   const radarPath = rv && radar ? line<RadarPoint>().x((d) => x(T(d.date))).y((d) => rv(d.rvi)).curve(curveMonotoneX)([...radar].sort((a, b) => a.date.localeCompare(b.date))) : null;
+  const clip = usePlotClip();
 
   return (
     <div ref={ref} style={{ width: "100%" }}>
       <svg className="chart" width={width} height={height} role="img" aria-label="Greenness (NDVI) of the field over the years">
+        <defs>
+          <clipPath id={clip}>
+            <rect x={m.l} y={m.t} width={Math.max(0, width - m.l - m.r)} height={height - m.t - m.b} />
+          </clipPath>
+        </defs>
         {years.map((yr) => {
           const a = Math.max(x(T(`${yr}-06-01`)), m.l);
           const b = Math.min(x(T(`${yr}-10-31`)), width - m.r);
@@ -162,7 +171,7 @@ export function HistoryChart({
             </g>
           ))}
         </g>
-        {radarPath && <path d={radarPath} fill="none" stroke="var(--sky)" strokeWidth="1" opacity="0.55" />}
+        {radarPath && <path d={radarPath} fill="none" stroke="var(--sky)" strokeWidth="1" opacity="0.55" clipPath={`url(#${clip})`} />}
         {path && <path d={path} fill="none" stroke="var(--fg)" strokeWidth="1.4" />}
         {sorted.map((o) =>
           o.clear ? (
@@ -205,6 +214,7 @@ export function SeasonChart({ data, height = 280, stressDrop = 0.15 }: { data: S
   const months: Date[] = [];
   for (let d = new Date(T(data.from)); d <= T(data.to); d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1))) months.push(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)));
   const today = x(T(data.upTo));
+  const clip = usePlotClip();
   const marker = (d: string, label: string, color = "var(--fg-2)", row = 0) =>
     d >= data.from && d <= data.to ? (
       <g>
@@ -218,6 +228,11 @@ export function SeasonChart({ data, height = 280, stressDrop = 0.15 }: { data: S
   return (
     <div ref={ref} style={{ width: "100%" }}>
       <svg className="chart" width={width} height={height} role="img" aria-label="This season's greenness against a healthy crop">
+        <defs>
+          <clipPath id={clip}>
+            <rect x={m.l} y={m.t} width={Math.max(0, width - m.l - m.r)} height={height - m.t - m.b} />
+          </clipPath>
+        </defs>
         <rect x={x(T(data.greenupWindow[0]))} y={m.t} width={Math.max(0, x(T(data.greenupWindow[1])) - x(T(data.greenupWindow[0])))} height={height - m.t - m.b} fill="var(--lime)" opacity="0.12" />
         {months.map((d) => (
           <text key={d.toISOString()} x={x(d)} y={height - 8}>
@@ -241,10 +256,12 @@ export function SeasonChart({ data, height = 280, stressDrop = 0.15 }: { data: S
         </g>
         {band && <path d={band} fill="var(--lime)" opacity="0.28" />}
         {expLine && <path d={expLine} fill="none" stroke="#7d8c00" strokeWidth="1.2" strokeDasharray="5 4" />}
-        {radarLine && <path d={radarLine} fill="none" stroke="var(--sky)" strokeWidth="1.3" opacity="0.85" />}
-        {radar.map((r) => (
-          <rect key={r.date} x={x(T(r.date)) - 1.8} y={vh(r.vhDb!) - 1.8} width={3.6} height={3.6} fill="var(--sky)" />
-        ))}
+        <g clipPath={`url(#${clip})`}>
+          {radarLine && <path d={radarLine} fill="none" stroke="var(--sky)" strokeWidth="1.3" opacity="0.85" />}
+          {radar.map((r) => (
+            <rect key={r.date} x={x(T(r.date)) - 1.8} y={vh(r.vhDb!) - 1.8} width={3.6} height={3.6} fill="var(--sky)" />
+          ))}
+        </g>
         {data.observed.map((o) =>
           o.clear ? (
             <circle key={o.sceneId} cx={x(T(o.date))} cy={y(o.ndvi)} r={3.4} fill="var(--fg)" />
