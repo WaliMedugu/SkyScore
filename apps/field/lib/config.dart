@@ -10,6 +10,6 @@ const _apiUrl = String.fromEnvironment('API_URL');
 
 /// Origin of the SkyScore API. In the browser the app is served by the API itself, so it uses the page's origin.
 String get apiUrl {
-  final url = _apiUrl.isNotEmpty ? _apiUrl : (kIsWeb ? Uri.base.origin : 'http://localhost:8080');
+  final url = _apiUrl.isNotEmpty ? _apiUrl : (kIsWeb ? Uri.base.origin : 'https://skyscore-ten.vercel.app');
   return url.replaceAll(RegExp(r'/+$'), '');
 }
