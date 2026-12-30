@@ -7,6 +7,11 @@ import { Halftone } from "../components/Halftone";
 
 const home = (role: string) => (role === "dealer" ? "/dealer" : "/console");
 
+// Demo shortcut: when both are set at build time, an "Admin" button signs straight in as the administrator.
+// They end up in the public bundle, so unset them (and change that password) once the demo is over.
+const demoAdminEmail = import.meta.env.VITE_DEMO_ADMIN_EMAIL;
+const demoAdminPassword = import.meta.env.VITE_DEMO_ADMIN_PASSWORD;
+
 export function Login() {
   const nav = useNavigate();
   const loc = useLocation();
@@ -19,13 +24,17 @@ export function Login() {
   const from = (loc.state as { from?: string } | null)?.from;
   if (user) return <Navigate to={user.mustChangePassword ? "/account/password" : (from ?? home(user.role))} replace />;
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
+    void enter(email, password);
+  };
+
+  const enter = async (asEmail: string, asPassword: string) => {
     setBusy(true);
     setErr("");
     setNote("");
     try {
-      const u = await signIn(email, password);
+      const u = await signIn(asEmail, asPassword);
       nav(u.mustChangePassword ? "/account/password" : (from ?? home(u.role)), { replace: true });
     } catch (x) {
       setErr(errorText(x));
@@ -77,9 +86,16 @@ export function Login() {
             <button className="btn lime full" disabled={busy}>
               {busy ? "Signing in…" : "Sign in"} <span className="arrow">→</span>
             </button>
-            <button type="button" className="btn ghost small" onClick={reset} style={{ alignSelf: "flex-start" }}>
-              Forgot password
-            </button>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+              <button type="button" className="btn ghost small" onClick={reset}>
+                Forgot password
+              </button>
+              {demoAdminEmail && demoAdminPassword && (
+                <button type="button" className="btn ghost small" disabled={busy} onClick={() => void enter(demoAdminEmail, demoAdminPassword)}>
+                  Admin <span className="arrow">→</span>
+                </button>
+              )}
+            </div>
             <p className="faint" style={{ fontSize: 13 }}>
               Accounts are created by your SkyScore administrator.
             </p>
